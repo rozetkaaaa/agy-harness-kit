@@ -54,7 +54,7 @@ chmod +x ./install.sh
 ```powershell
 agy plugin install ./agy-harness-kit-v2.0.0-portable.zip
 # или напрямую из вашего GitHub-репозитория:
-agy plugin install https://github.com/<your-username>/agy-harness-kit
+agy plugin install https://github.com/rozetkaaaa/agy-harness-kit
 ```
 
 ### Активация в Antigravity 2.0 (без перезапуска)
@@ -86,7 +86,7 @@ agy plugin install https://github.com/<your-username>/agy-harness-kit
 ```powershell
 # 1. Создайте пустой репозиторий `agy-harness-kit` на github.com (без README/LICENSE)
 # 2. Подключите remote и выполните push:
-git remote add origin https://github.com/<your-username>/agy-harness-kit.git
+git remote add origin https://github.com/rozetkaaaa/agy-harness-kit.git
 git branch -M main
 git push -u origin main
 ```
@@ -94,7 +94,7 @@ git push -u origin main
 На любом другом ПК затем достаточно выполнить:
 
 ```powershell
-git clone https://github.com/<your-username>/agy-harness-kit.git
+git clone https://github.com/rozetkaaaa/agy-harness-kit.git
 cd agy-harness-kit
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
