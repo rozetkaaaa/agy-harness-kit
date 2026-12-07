@@ -1,0 +1,56 @@
+{
+  "agy-harness-kit": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "read_file|write_file|edit_file|run_command|.*present_files",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
+        "timeout": 5
+      }
+    ]
+  }
+}

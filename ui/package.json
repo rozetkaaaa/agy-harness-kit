@@ -1,0 +1,17 @@
+{
+  "name": "agy-harness-kit-ui",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Single-file MCP App UI for Antigravity Harness Kit",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

@@ -1,0 +1,40 @@
+# Dependencies & build caches
+node_modules/
+ui/node_modules/
+package-lock.json
+
+# Python bytecode & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Personal runtime state & secrets (NEVER commit!)
+plugin-data/
+plugin_data/
+turn_state/
+recent_files.json
+metrics.json
+settings.json
+config.json
+.env
+.env.*
+*.pem
+*.key
+.coverage
+.vscode/
+.idea/
+
+# Temporary & OS artifacts
+*.log
+*.tmp
+*.lock
+*.bak
+*.zip
+.DS_Store
+Thumbs.db
+screenshots/

@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "anti_sycophancy_mode": "balanced",
+  "epistemic_symmetry": true,
+  "verify_before_edit_gate": true,
+  "devils_advocate_mode": false,
+  "force_copyable_file_paths": true,
+  "inject_file_path_footer": false,
+  "auto_track_file_deck": true,
+  "compact_file_rows": true,
+  "safe_script_confirm": true,
+  "updated_at": "2026-12-07T10:15:00Z"
+}
