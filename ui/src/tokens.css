@@ -1,0 +1,405 @@
+/* ============================================================================
+ * Antigravity Harness Kit v2.2 — Design System Tokens
+ * Antigravity-Native Obsidian Dark + Crisp Paper Light (Linear / Raycast HIG)
+ * Host-first CSS custom properties with calibrated WCAG AA (>= 4.5:1) fallbacks
+ * ============================================================================ */
+
+:root,
+:root[data-theme="light"] {
+  /* === Light Surface Ladder (Crisp Paper Minimalism) === */
+  --fb-bg-0: #f8f9fb;
+  --fb-bg-1: #ffffff;
+  --fb-bg-2: #f1f3f6;
+  --fb-bg-recessed: #eef0f4;
+  --fb-surface-sheen: rgba(255, 255, 255, 0.85);
+  --fb-surface-hover: rgba(15, 23, 42, 0.036);
+  --fb-surface-active: rgba(15, 23, 42, 0.068);
+  --fb-surface-subtle: rgba(15, 23, 42, 0.042);
+
+  /* === Ink Scale (WCAG AA >= 4.5:1 on all surfaces) === */
+  --fb-text-primary: #0f172a;
+  --fb-text-secondary: #475569;
+  --fb-text-tertiary: #5b6678;
+  --fb-text-muted: #94a3b8;
+  --fb-text-inverse: #ffffff;
+
+  /* === Structural Hairlines === */
+  --fb-hairline: rgba(15, 23, 42, 0.08);
+  --fb-hairline-strong: rgba(15, 23, 42, 0.15);
+
+  /* === Antigravity-Native Cobalt Accent & Tactile Switches === */
+  --fb-accent: #2563eb;
+  --fb-accent-solid: #2563eb;
+  --fb-accent-hover: #1d4ed8;
+  --fb-accent-subtle: rgba(37, 99, 235, 0.085);
+  --fb-accent-border: rgba(37, 99, 235, 0.24);
+  --fb-accent-glow: rgba(37, 99, 235, 0.12);
+
+  --fb-switch-on: #2563eb;
+  --fb-switch-off: rgba(15, 23, 42, 0.16);
+  --fb-switch-thumb: #ffffff;
+
+  /* === Semantic Status Palette (Emerald / Amber / Rose / Cobalt) === */
+  --fb-success-bg: rgba(16, 185, 129, 0.09);
+  --fb-success-text: #047857;
+  --fb-success-border: rgba(16, 185, 129, 0.26);
+  --fb-success-glow: rgba(16, 185, 129, 0.14);
+
+  --fb-warning-bg: rgba(245, 158, 11, 0.10);
+  --fb-warning-text: #a44a08;
+  --fb-warning-border: rgba(217, 119, 6, 0.28);
+  --fb-warning-solid: #b45309;
+  --fb-warning-solid-hover: #92400e;
+
+  --fb-danger-bg: rgba(225, 29, 72, 0.085);
+  --fb-danger-text: #be123c;
+  --fb-danger-border: rgba(225, 29, 72, 0.26);
+  --fb-danger-solid: #be123c;
+  --fb-danger-solid-hover: #9f1239;
+
+  --fb-info-bg: rgba(37, 99, 235, 0.085);
+  --fb-info-text: #2563eb;
+  --fb-info-border: rgba(37, 99, 235, 0.24);
+
+  /* === Semantic Squircle Tone Tokens (Duotone Anchors & File Tiles) === */
+  --fb-tile-cobalt-bg: rgba(37, 99, 235, 0.09);
+  --fb-tile-cobalt-fg: #2563eb;
+  --fb-tile-cobalt-border: rgba(37, 99, 235, 0.18);
+
+  --fb-tile-emerald-bg: rgba(16, 185, 129, 0.095);
+  --fb-tile-emerald-fg: #047857;
+  --fb-tile-emerald-border: rgba(16, 185, 129, 0.20);
+
+  --fb-tile-amber-bg: rgba(245, 158, 11, 0.11);
+  --fb-tile-amber-fg: #a44a08;
+  --fb-tile-amber-border: rgba(217, 119, 6, 0.22);
+
+  --fb-tile-rose-bg: rgba(225, 29, 72, 0.085);
+  --fb-tile-rose-fg: #be123c;
+  --fb-tile-rose-border: rgba(225, 29, 72, 0.20);
+
+  --fb-tile-slate-bg: rgba(15, 23, 42, 0.048);
+  --fb-tile-slate-fg: #475569;
+  --fb-tile-slate-border: rgba(15, 23, 42, 0.10);
+
+  /* === Elevation, Specular Card Shadows & Overlays === */
+  --fb-tooltip-bg: #0f172a;
+  --fb-tooltip-text: #f8fafc;
+  --fb-scrim: rgba(15, 23, 42, 0.42);
+  --fb-shadow-xs: 0 1px 1px rgba(15, 23, 42, 0.04);
+  --fb-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.025);
+  --fb-shadow-card: inset 0 1px 0 var(--fb-surface-sheen), 0 1px 2px rgba(15, 23, 42, 0.045), 0 4px 12px -4px rgba(15, 23, 42, 0.04);
+  --fb-shadow-lifted: inset 0 1px 0 var(--fb-surface-sheen), 0 2px 6px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+  --fb-shadow-cta: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(15, 23, 42, 0.12);
+  --fb-modal-shadow: inset 0 1px 0 var(--fb-surface-sheen), 0 18px 40px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.08);
+  --fb-focus-ring: 0 0 0 2px rgba(37, 99, 235, 0.26);
+
+  color-scheme: light dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    /* === Obsidian Dark Surface Ladder (Antigravity Native) === */
+    --fb-bg-0: #0b0c0f;
+    --fb-bg-1: #121419;
+    --fb-bg-2: #191c24;
+    --fb-bg-recessed: #0e1015;
+    --fb-surface-sheen: rgba(255, 255, 255, 0.045);
+    --fb-surface-hover: rgba(255, 255, 255, 0.042);
+    --fb-surface-active: rgba(255, 255, 255, 0.078);
+    --fb-surface-subtle: rgba(255, 255, 255, 0.052);
+
+    /* === Ink Scale (WCAG AA >= 4.5:1 on all dark surfaces) === */
+    --fb-text-primary: #f2f4f7;
+    --fb-text-secondary: #98a0ae;
+    --fb-text-tertiary: #7f8796;
+    --fb-text-muted: #525a68;
+    --fb-text-inverse: #0b0c0f;
+
+    /* === Structural Hairlines === */
+    --fb-hairline: rgba(255, 255, 255, 0.068);
+    --fb-hairline-strong: rgba(255, 255, 255, 0.135);
+
+    /* === Antigravity Cobalt Accent & Tactile Switches === */
+    --fb-accent: #60a5fa;
+    --fb-accent-solid: #2f6fed;
+    --fb-accent-hover: #3b82f6;
+    --fb-accent-subtle: rgba(59, 130, 246, 0.12);
+    --fb-accent-border: rgba(96, 165, 250, 0.28);
+    --fb-accent-glow: rgba(47, 111, 237, 0.18);
+
+    --fb-switch-on: #2f6fed;
+    --fb-switch-off: rgba(255, 255, 255, 0.14);
+    --fb-switch-thumb: #f8fafc;
+
+    /* === Semantic Status Palette === */
+    --fb-success-bg: rgba(16, 185, 129, 0.11);
+    --fb-success-text: #34d399;
+    --fb-success-border: rgba(52, 211, 153, 0.26);
+    --fb-success-glow: rgba(16, 185, 129, 0.16);
+
+    --fb-warning-bg: rgba(245, 158, 11, 0.11);
+    --fb-warning-text: #fbbf24;
+    --fb-warning-border: rgba(251, 191, 36, 0.26);
+    --fb-warning-solid: #d97706;
+    --fb-warning-solid-hover: #b45309;
+
+    --fb-danger-bg: rgba(244, 63, 94, 0.12);
+    --fb-danger-text: #fb7185;
+    --fb-danger-border: rgba(251, 113, 133, 0.26);
+    --fb-danger-solid: #d92d4b;
+    --fb-danger-solid-hover: #e11d48;
+
+    --fb-info-bg: rgba(59, 130, 246, 0.12);
+    --fb-info-text: #60a5fa;
+    --fb-info-border: rgba(96, 165, 250, 0.28);
+
+    /* === Semantic Squircle Tone Tokens === */
+    --fb-tile-cobalt-bg: rgba(59, 130, 246, 0.13);
+    --fb-tile-cobalt-fg: #60a5fa;
+    --fb-tile-cobalt-border: rgba(96, 165, 250, 0.24);
+
+    --fb-tile-emerald-bg: rgba(16, 185, 129, 0.12);
+    --fb-tile-emerald-fg: #34d399;
+    --fb-tile-emerald-border: rgba(52, 211, 153, 0.24);
+
+    --fb-tile-amber-bg: rgba(245, 158, 11, 0.12);
+    --fb-tile-amber-fg: #fbbf24;
+    --fb-tile-amber-border: rgba(251, 191, 36, 0.24);
+
+    --fb-tile-rose-bg: rgba(244, 63, 94, 0.13);
+    --fb-tile-rose-fg: #fb7185;
+    --fb-tile-rose-border: rgba(251, 113, 133, 0.24);
+
+    --fb-tile-slate-bg: rgba(255, 255, 255, 0.055);
+    --fb-tile-slate-fg: #98a0ae;
+    --fb-tile-slate-border: rgba(255, 255, 255, 0.10);
+
+    /* === Elevation, Specular Card Shadows & Overlays === */
+    --fb-tooltip-bg: #f2f4f7;
+    --fb-tooltip-text: #0b0c0f;
+    --fb-scrim: rgba(0, 0, 0, 0.68);
+    --fb-shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.30);
+    --fb-shadow-sm: inset 0 1px 0 var(--fb-surface-sheen), 0 1px 3px rgba(0, 0, 0, 0.38);
+    --fb-shadow-card: inset 0 1px 0 var(--fb-surface-sheen), 0 1px 2px rgba(0, 0, 0, 0.36), 0 6px 16px -6px rgba(0, 0, 0, 0.42);
+    --fb-shadow-lifted: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 3px 10px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.32);
+    --fb-shadow-cta: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.36);
+    --fb-modal-shadow: inset 0 1px 0 var(--fb-surface-sheen), 0 22px 48px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --fb-focus-ring: 0 0 0 2px rgba(96, 165, 250, 0.34);
+  }
+}
+
+:root[data-theme="dark"] {
+  /* === Explicit Obsidian Dark Override === */
+  --fb-bg-0: #0b0c0f;
+  --fb-bg-1: #121419;
+  --fb-bg-2: #191c24;
+  --fb-bg-recessed: #0e1015;
+  --fb-surface-sheen: rgba(255, 255, 255, 0.045);
+  --fb-surface-hover: rgba(255, 255, 255, 0.042);
+  --fb-surface-active: rgba(255, 255, 255, 0.078);
+  --fb-surface-subtle: rgba(255, 255, 255, 0.052);
+
+  --fb-text-primary: #f2f4f7;
+  --fb-text-secondary: #98a0ae;
+  --fb-text-tertiary: #7f8796;
+  --fb-text-muted: #525a68;
+  --fb-text-inverse: #0b0c0f;
+
+  --fb-hairline: rgba(255, 255, 255, 0.068);
+  --fb-hairline-strong: rgba(255, 255, 255, 0.135);
+
+  --fb-accent: #60a5fa;
+  --fb-accent-solid: #2f6fed;
+  --fb-accent-hover: #3b82f6;
+  --fb-accent-subtle: rgba(59, 130, 246, 0.12);
+  --fb-accent-border: rgba(96, 165, 250, 0.28);
+  --fb-accent-glow: rgba(47, 111, 237, 0.18);
+
+  --fb-switch-on: #2f6fed;
+  --fb-switch-off: rgba(255, 255, 255, 0.14);
+  --fb-switch-thumb: #f8fafc;
+
+  --fb-success-bg: rgba(16, 185, 129, 0.11);
+  --fb-success-text: #34d399;
+  --fb-success-border: rgba(52, 211, 153, 0.26);
+  --fb-success-glow: rgba(16, 185, 129, 0.16);
+
+  --fb-warning-bg: rgba(245, 158, 11, 0.11);
+  --fb-warning-text: #fbbf24;
+  --fb-warning-border: rgba(251, 191, 36, 0.26);
+  --fb-warning-solid: #d97706;
+  --fb-warning-solid-hover: #b45309;
+
+  --fb-danger-bg: rgba(244, 63, 94, 0.12);
+  --fb-danger-text: #fb7185;
+  --fb-danger-border: rgba(251, 113, 133, 0.26);
+  --fb-danger-solid: #d92d4b;
+  --fb-danger-solid-hover: #e11d48;
+
+  --fb-info-bg: rgba(59, 130, 246, 0.12);
+  --fb-info-text: #60a5fa;
+  --fb-info-border: rgba(96, 165, 250, 0.28);
+
+  --fb-tile-cobalt-bg: rgba(59, 130, 246, 0.13);
+  --fb-tile-cobalt-fg: #60a5fa;
+  --fb-tile-cobalt-border: rgba(96, 165, 250, 0.24);
+
+  --fb-tile-emerald-bg: rgba(16, 185, 129, 0.12);
+  --fb-tile-emerald-fg: #34d399;
+  --fb-tile-emerald-border: rgba(52, 211, 153, 0.24);
+
+  --fb-tile-amber-bg: rgba(245, 158, 11, 0.12);
+  --fb-tile-amber-fg: #fbbf24;
+  --fb-tile-amber-border: rgba(251, 191, 36, 0.24);
+
+  --fb-tile-rose-bg: rgba(244, 63, 94, 0.13);
+  --fb-tile-rose-fg: #fb7185;
+  --fb-tile-rose-border: rgba(251, 113, 133, 0.24);
+
+  --fb-tile-slate-bg: rgba(255, 255, 255, 0.055);
+  --fb-tile-slate-fg: #98a0ae;
+  --fb-tile-slate-border: rgba(255, 255, 255, 0.10);
+
+  --fb-tooltip-bg: #f2f4f7;
+  --fb-tooltip-text: #0b0c0f;
+  --fb-scrim: rgba(0, 0, 0, 0.68);
+  --fb-shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.30);
+  --fb-shadow-sm: inset 0 1px 0 var(--fb-surface-sheen), 0 1px 3px rgba(0, 0, 0, 0.38);
+  --fb-shadow-card: inset 0 1px 0 var(--fb-surface-sheen), 0 1px 2px rgba(0, 0, 0, 0.36), 0 6px 16px -6px rgba(0, 0, 0, 0.42);
+  --fb-shadow-lifted: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 3px 10px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.32);
+  --fb-shadow-cta: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.36);
+  --fb-modal-shadow: inset 0 1px 0 var(--fb-surface-sheen), 0 22px 48px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --fb-focus-ring: 0 0 0 2px rgba(96, 165, 250, 0.34);
+
+  color-scheme: dark;
+}
+
+:root {
+  /* === Host-First Surface Ladder & Semantic Aliases === */
+  --bg-0: var(--color-background-primary, var(--fb-bg-0));
+  --bg-1: var(--color-background-secondary, var(--fb-bg-1));
+  --bg-2: var(--color-background-tertiary, var(--fb-bg-2));
+  --bg-recessed: var(--fb-bg-recessed);
+  --bg-primary: var(--bg-0);
+  --bg-secondary: var(--bg-1);
+  --bg-tertiary: var(--bg-2);
+  --surface-sheen: var(--fb-surface-sheen);
+  --surface-hover: var(--fb-surface-hover);
+  --surface-active: var(--fb-surface-active);
+  --surface-subtle: var(--fb-surface-subtle);
+
+  --text-primary: var(--color-text-primary, var(--fb-text-primary));
+  --text-secondary: var(--color-text-secondary, var(--fb-text-secondary));
+  --text-tertiary: var(--color-text-tertiary, var(--fb-text-tertiary));
+  --text-muted: var(--fb-text-muted);
+  --text-inverse: var(--color-text-inverse, var(--fb-text-inverse));
+
+  --hairline: var(--color-border-secondary, var(--fb-hairline));
+  --hairline-strong: var(--color-border-primary, var(--fb-hairline-strong));
+
+  /* Explicitly calibrated primary CTA, switches & semantic badges (immune to low-contrast host overrides) */
+  --accent: var(--color-ring-primary, var(--fb-accent));
+  --accent-solid: var(--fb-accent-solid);
+  --accent-hover: var(--fb-accent-hover);
+  --accent-subtle: var(--fb-accent-subtle);
+  --accent-border: var(--fb-accent-border);
+  --accent-glow: var(--fb-accent-glow);
+
+  --switch-on: var(--fb-switch-on);
+  --switch-off: var(--fb-switch-off);
+  --switch-thumb: var(--fb-switch-thumb);
+
+  --success-bg: var(--fb-success-bg);
+  --success-text: var(--fb-success-text);
+  --success-border: var(--fb-success-border);
+  --success-glow: var(--fb-success-glow);
+
+  --warning-bg: var(--fb-warning-bg);
+  --warning-text: var(--fb-warning-text);
+  --warning-border: var(--fb-warning-border);
+  --warning-solid: var(--fb-warning-solid);
+  --warning-solid-hover: var(--fb-warning-solid-hover);
+
+  --danger-bg: var(--fb-danger-bg);
+  --danger-text: var(--fb-danger-text);
+  --danger-border: var(--fb-danger-border);
+  --danger-solid: var(--fb-danger-solid);
+  --danger-solid-hover: var(--fb-danger-solid-hover);
+
+  --info-bg: var(--fb-info-bg);
+  --info-text: var(--fb-info-text);
+  --info-border: var(--fb-info-border);
+
+  /* === Semantic Squircle Tone Aliases === */
+  --tile-cobalt-bg: var(--fb-tile-cobalt-bg);
+  --tile-cobalt-fg: var(--fb-tile-cobalt-fg);
+  --tile-cobalt-border: var(--fb-tile-cobalt-border);
+
+  --tile-emerald-bg: var(--fb-tile-emerald-bg);
+  --tile-emerald-fg: var(--fb-tile-emerald-fg);
+  --tile-emerald-border: var(--fb-tile-emerald-border);
+
+  --tile-amber-bg: var(--fb-tile-amber-bg);
+  --tile-amber-fg: var(--fb-tile-amber-fg);
+  --tile-amber-border: var(--fb-tile-amber-border);
+
+  --tile-rose-bg: var(--fb-tile-rose-bg);
+  --tile-rose-fg: var(--fb-tile-rose-fg);
+  --tile-rose-border: var(--fb-tile-rose-border);
+
+  --tile-slate-bg: var(--fb-tile-slate-bg);
+  --tile-slate-fg: var(--fb-tile-slate-fg);
+  --tile-slate-border: var(--fb-tile-slate-border);
+
+  /* === Shadow & Overlay Aliases === */
+  --tooltip-bg: var(--fb-tooltip-bg);
+  --tooltip-text: var(--fb-tooltip-text);
+  --scrim: var(--fb-scrim);
+  --shadow-xs: var(--fb-shadow-xs);
+  --shadow-sm: var(--fb-shadow-sm);
+  --shadow-card: var(--fb-shadow-card);
+  --shadow-lifted: var(--fb-shadow-lifted);
+  --shadow-cta: var(--fb-shadow-cta);
+  --modal-shadow: var(--fb-modal-shadow);
+  --focus-ring: var(--fb-focus-ring);
+
+  /* === Strict 4px Spacing Scale & Rhythm === */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --section-gap: 18px;
+
+  /* === Radii Scale === */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-xl: 12px;
+  --r-pill: 999px;
+
+  /* === Typography === */
+  --font-ui: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Noto Sans", sans-serif);
+  --font-mono: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, "Liberation Mono", Menlo, monospace;
+
+  --text-kpi: 22px;
+  --text-title: 13.5px;
+  --text-body: 12.5px;
+  --text-sub: 11.5px;
+  --text-mono: 11px;
+  --text-micro: 10px;
+
+  /* === Motion === */
+  --dur-fast: 120ms;
+  --dur-base: 170ms;
+  --dur-slow: 240ms;
+  --ease-ui: cubic-bezier(0.2, 0, 0, 1);
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+}

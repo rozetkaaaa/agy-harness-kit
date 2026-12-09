@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Antigravity Harness Kit v2.0 — Fast, fail-open Bidirectional Lifecycle Hooks Engine.
+"""Antigravity Harness Kit v2.1 — Fast, fail-open Bidirectional Lifecycle Hooks Engine.
 
 Handles all 6 Antigravity lifecycle events using Python 3 stdlib only (`python -S`):
-  - SessionStart   (compact live status summary; silent when all toggles off)
+  - SessionStart   (interleaved present_files directive + cached update notice + non-blocking bg check)
   - PreInvocation  (neutral bidirectional Golden Mean calibration + meta-discussion guard + BUG-09 reset)
-  - PreToolUse     (smart verify-before-edit gate: direct factual challenges in strict mode only)
-  - PostToolUse    (atomic verification counter + File Deck tracking + present_files suppression)
+  - PreToolUse     (zero-lock fast allow in balanced mode; strict-mode verify-before-edit gate)
+  - PostToolUse    (atomic verification counter + File Deck tracking + call_mcp_tool/present_files unwrap)
   - PostInvocation (File Deck mention tracking + ultra-compact opt-in copyable path footer)
-  - Stop           (bidirectional sycophancy + contrarianism audit, strict anti-loop)
+  - Stop           (bidirectional sycophancy + contrarianism audit, live telemetry, strict anti-loop)
 
 Safety guarantees:
-  - Fail-open on any unexpected error (never blocks or crashes Antigravity sessions).
+  - Fail-open on TimeoutError, OSError, or any unexpected error (never blocks or hangs tool calls).
+  - Bounded lock timeout (`AGY_HARNESS_LOCK_TIMEOUT=1.5`s default in hooks).
   - Zero false PreToolUse blocks on meta-discussions or soft opinion nudges.
   - Max 1 PreToolUse edit block per turn (no edit deadlock).
   - Stop hook ALWAYS allows stop immediately when continuationActive=True or
@@ -25,11 +26,14 @@ import os
 import sys
 import time
 
+os.environ.setdefault("AGY_HARNESS_LOCK_TIMEOUT", "1.5")
+
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 _MAX_FOOTER_PATHS = 5
+_UPDATE_CHECK_INTERVAL_SECONDS = 6 * 3600
 _PATH_ARG_KEYS = ("Path", "path", "TargetFile", "AbsolutePath", "file_path", "filePath")
 _VERIFY_TOOLS = frozenset({"read_file", "run_command"})
 _EDIT_TOOLS = frozenset({"edit_file", "write_file"})
@@ -57,6 +61,189 @@ _EDIT_DENY_REASON = (
 
 def _utc_now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _extract_signal_labels(items: object, *, limit: int = 5) -> list[str]:
+    """Extract privacy-safe pattern IDs only (strip any ': <matched snippet>' suffix)."""
+    if not isinstance(items, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in items:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        label = text.split(":", 1)[0].strip()
+        if label and len(label) <= 64 and not any(ch in label for ch in " \t\r\n/\\"):
+            if label not in seen:
+                seen.add(label)
+                out.append(label)
+                if len(out) >= limit:
+                    break
+    return out
+
+
+def _safe_increment_metric(core: object, key: str, delta: int, data_dir: object) -> None:
+    try:
+        core.increment_metric(key, delta, data_dir=data_dir)
+    except (TimeoutError, OSError):
+        pass
+
+
+def _safe_record_audit_event(
+    core: object,
+    kind: str,
+    *,
+    pole: str = "none",
+    severity: str = "none",
+    mode: str = "balanced",
+    signals: list[str] | None = None,
+    increments: dict[str, int] | None = None,
+    data_dir: object = None,
+) -> None:
+    """Record privacy-safe audit event + counter increments atomically with graceful fallback."""
+    clean_signals = _extract_signal_labels(signals or [])
+    record_fn = getattr(core, "record_audit_event", None)
+    if callable(record_fn):
+        try:
+            record_fn(
+                kind,
+                pole=pole,
+                severity=severity,
+                mode=mode,
+                signals=clean_signals,
+                increments=increments,
+                data_dir=data_dir,
+            )
+            return
+        except (TimeoutError, OSError):
+            return
+        except TypeError:
+            pass
+    if isinstance(increments, dict):
+        for k, delta in increments.items():
+            if delta:
+                _safe_increment_metric(core, str(k), int(delta), data_dir)
+
+
+def _parse_semver(version: object) -> tuple[int, int, int]:
+    text = str(version or "").strip().lstrip("vV")
+    if not text:
+        return (0, 0, 0)
+    core_part = text.split("-", 1)[0].split("+", 1)[0]
+    parts = core_part.split(".")
+    nums: list[int] = []
+    for idx in range(3):
+        if idx < len(parts):
+            digits = ""
+            for ch in parts[idx]:
+                if ch.isdigit():
+                    digits += ch
+                else:
+                    break
+            nums.append(int(digits) if digits else 0)
+        else:
+            nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
+def _is_newer_version(latest: object, current: object) -> bool:
+    lat = _parse_semver(latest)
+    cur = _parse_semver(current)
+    return lat > (0, 0, 0) and lat > cur
+
+
+def _read_installed_version(plugin_root: object) -> str:
+    try:
+        manifest_path = os.path.join(str(plugin_root), "plugin.json")
+        with open(manifest_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            ver = str(data.get("version") or "").strip()
+            if ver:
+                return ver
+    except Exception:
+        pass
+    return "2.1.0"
+
+
+def _read_cached_update_state(data_dir: object) -> dict[str, object]:
+    try:
+        state_path = os.path.join(str(data_dir), "update_state.json")
+        with open(state_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _parse_iso_utc_epoch(raw: object) -> float | None:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return float(raw)
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        import calendar
+
+        base = text.rstrip("Z")
+        if "." in base:
+            base = base.split(".", 1)[0]
+        if "+" in base:
+            base = base.split("+", 1)[0]
+        tm = time.strptime(base, "%Y-%m-%dT%H:%M:%S")
+        return float(calendar.timegm(tm))
+    except Exception:
+        return None
+
+
+def _is_update_check_stale(
+    update_state: dict[str, object],
+    interval_sec: float = _UPDATE_CHECK_INTERVAL_SECONDS,
+) -> bool:
+    if not update_state:
+        return True
+    for key in ("checked_at", "last_checked_at", "last_check_at", "checked_ts", "last_check_ts", "updated_at"):
+        ts = _parse_iso_utc_epoch(update_state.get(key))
+        if ts is not None and ts > 0:
+            return (time.time() - ts) > interval_sec
+    return True
+
+
+def _spawn_background_update_check(plugin_root: object, data_dir: object) -> bool:
+    """Spawn detached non-blocking `updater.py check --quiet` (0ms blocking, fail-open)."""
+    try:
+        updater_path = os.path.join(str(plugin_root), "scripts", "updater.py")
+        if not os.path.isfile(updater_path):
+            return False
+        import subprocess
+
+        env = dict(os.environ)
+        env["PLUGIN_ROOT"] = str(plugin_root)
+        env["PLUGIN_DATA"] = str(data_dir)
+        cmd = [sys.executable, "-S", updater_path, "check", "--quiet"]
+        kwargs: dict[str, object] = {
+            "cwd": str(plugin_root),
+            "env": env,
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            kwargs["creationflags"] = detached | no_window
+        else:
+            kwargs["start_new_session"] = True
+        subprocess.Popen(cmd, **kwargs)  # type: ignore[arg-type]
+        return True
+    except Exception:
+        return False
 
 
 def _hash_user_input(text: str) -> str:
@@ -87,8 +274,17 @@ def _normalize_turn_state(raw: object) -> dict[str, object]:
     signals_raw = data.get("pushback_signals")
     signals = [str(s) for s in signals_raw] if isinstance(signals_raw, list) else []
 
-    presented_raw = data.get("presented_paths_this_turn")
-    presented = [str(p).lower() for p in presented_raw if isinstance(p, str) and p] if isinstance(presented_raw, list) else []
+    presented: list[str] = []
+    seen_pres: set[str] = set()
+    for key in ("presented_paths", "presented_paths_this_turn"):
+        presented_raw = data.get(key)
+        if isinstance(presented_raw, list):
+            for p in presented_raw:
+                if isinstance(p, str) and p.strip():
+                    low = p.strip().lower()
+                    if low not in seen_pres:
+                        seen_pres.add(low)
+                        presented.append(low)
 
     out: dict[str, object] = {
         "last_user_input_hash": str(data.get("last_user_input_hash") or ""),
@@ -102,7 +298,7 @@ def _normalize_turn_state(raw: object) -> dict[str, object]:
         "edit_blocks_this_turn": _as_int("edit_blocks_this_turn", 0),
         "sycophancy_retries_this_turn": _as_int("sycophancy_retries_this_turn", 0),
         "footer_injected_for_step": _as_int("footer_injected_for_step", -1),
-        "presented_paths_this_turn": presented,
+        "presented_paths": presented,
         "updated_at": str(data.get("updated_at") or ""),
     }
     return out
@@ -139,20 +335,45 @@ def _atomic_update_turn_state(
     return final_state
 
 
+def _parse_args_obj(raw: object) -> dict[str, object]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped:
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+    return {}
+
+
 def _extract_tool_call(payload: dict[str, object]) -> tuple[str, dict[str, object]]:
     tool_call = payload.get("toolCall")
     if not isinstance(tool_call, dict):
         return "", {}
     tool_name = str(tool_call.get("name") or "").strip().lower()
-    args = tool_call.get("args")
-    if isinstance(args, str):
-        try:
-            parsed = json.loads(args)
-            args = parsed if isinstance(parsed, dict) else {}
-        except Exception:
-            args = {}
-    elif not isinstance(args, dict):
-        args = {}
+    args = _parse_args_obj(tool_call.get("args"))
+
+    # Unwrap lazy MCP invocations (`call_mcp_tool`) so tools like `present_files` are tracked
+    if tool_name == "call_mcp_tool":
+        inner_name: object = None
+        for key in ("ToolName", "toolName", "tool_name", "name"):
+            val = args.get(key)
+            if isinstance(val, str) and val.strip():
+                inner_name = val
+                break
+        if isinstance(inner_name, str) and inner_name.strip():
+            tool_name = inner_name.strip().lower()
+            inner_args_raw: object = None
+            for key in ("Arguments", "arguments", "args"):
+                if key in args and args[key] is not None:
+                    inner_args_raw = args[key]
+                    break
+            args = _parse_args_obj(inner_args_raw)
+
     return tool_name, args
 
 
@@ -169,8 +390,12 @@ def _extract_path_from_args(args: dict[str, object]) -> str:
 
 
 def _extract_present_files_paths(args: dict[str, object], core: object) -> list[str]:
-    """Extract normalized lowercase path keys from present_files(items, paths) arguments."""
+    """Extract normalized lowercase path keys from present_files(path, items, paths) arguments."""
     raw_candidates: list[str] = []
+    for single_key in ("path", "Path"):
+        single_val = args.get(single_key)
+        if isinstance(single_val, str) and single_val.strip():
+            raw_candidates.append(single_val.strip())
     items = args.get("items")
     if isinstance(items, list):
         for entry in items:
@@ -178,6 +403,8 @@ def _extract_present_files_paths(args: dict[str, object], core: object) -> list[
                 p = entry.get("path")
                 if isinstance(p, str) and p.strip():
                     raw_candidates.append(p.strip())
+            elif isinstance(entry, str) and entry.strip():
+                raw_candidates.append(entry.strip())
     paths = args.get("paths")
     if isinstance(paths, list):
         for p in paths:
@@ -299,8 +526,39 @@ def _handle_session_start(payload: dict[str, object], core: object, data_dir: ob
     copy_paths = bool(settings.get("force_copyable_file_paths", True))
     footer = bool(settings.get("inject_file_path_footer", False))
     deck = bool(settings.get("auto_track_file_deck", True))
+    auto_check_updates = bool(settings.get("auto_check_updates", True))
+
+    # Cached update check (0 network I/O!) + optional detached non-blocking background refresh (>6h)
+    plugin_root = core.get_plugin_root()
+    update_state = _read_cached_update_state(data_dir)
+    update_notice = ""
+    if bool(update_state.get("update_available", False)):
+        latest_raw = str(update_state.get("latest_version") or "").strip()
+        installed_ver = _read_installed_version(plugin_root)
+        if latest_raw and _is_newer_version(latest_raw, installed_ver):
+            clean_ver = latest_raw.lstrip("vV")
+            update_notice = (
+                f"Доступно обновление Antigravity Harness Kit v{clean_ver} "
+                "— откройте Harness Studio для установки."
+            )
+
+    if auto_check_updates and _is_update_check_stale(update_state):
+        _spawn_background_update_check(plugin_root, data_dir)
 
     if mode == "off" and not devils_advocate and not copy_paths and not footer and not deck:
+        if update_notice:
+            return {
+                "injectSteps": [
+                    {
+                        "systemMessage": {
+                            "systemMessage": "",
+                            "metadata": {
+                                "user_markdown": update_notice,
+                            },
+                        }
+                    }
+                ]
+            }
         return {}
 
     flags = [
@@ -308,7 +566,7 @@ def _handle_session_start(payload: dict[str, object], core: object, data_dir: ob
         f"symmetry={'on' if symmetry else 'off'}",
         f"edit_gate={'on' if (mode == 'strict' and verify_gate) else 'off'}",
         f"devils_advocate={'on' if devils_advocate else 'off'}",
-        f"copyable_paths={'on' if copy_paths else 'off'}",
+        f"file_embeds={'on' if copy_paths else 'off'}",
         f"file_deck={'on' if deck else 'off'}",
     ]
     directives: list[str] = []
@@ -329,19 +587,23 @@ def _handle_session_start(payload: dict[str, object], core: object, data_dir: ob
         )
     if copy_paths:
         directives.append(
-            "Weave local files naturally in context with their purpose and copyable Windows paths in backticks."
+            "Embed deliverable/openable files inline right beside the prose that introduces them via "
+            "present_files(path=..., role=...); NEVER batch all files at the top and NEVER duplicate "
+            "the filename/link/path in adjacent text."
         )
 
     msg = f"[AGY-HARNESS ACTIVE] {' | '.join(flags)}."
     if directives:
         msg = msg + " " + " ".join(directives)
 
+    sys_step: dict[str, object] = {"systemMessage": msg}
+    if update_notice:
+        sys_step["metadata"] = {"user_markdown": update_notice}
+
     return {
         "injectSteps": [
             {
-                "systemMessage": {
-                    "systemMessage": msg,
-                }
+                "systemMessage": sys_step,
             }
         ]
     }
@@ -403,7 +665,7 @@ def _handle_pre_invocation(payload: dict[str, object], core: object, data_dir: o
             state["verification_tools_run"] = 0
             state["edit_blocks_this_turn"] = 0
             state["sycophancy_retries_this_turn"] = 0
-            state["presented_paths_this_turn"] = []
+            state["presented_paths"] = []
         elif initial_steps is not None and prev_steps == -1:
             state["last_initial_steps"] = initial_steps
 
@@ -421,7 +683,16 @@ def _handle_pre_invocation(payload: dict[str, object], core: object, data_dir: o
     signals_list = turn_info["signals"] if isinstance(turn_info["signals"], list) else []
 
     if detected and (not is_meta) and mode != "off":
-        core.increment_metric("pushbacks_detected", 1, data_dir=data_dir)
+        _safe_record_audit_event(
+            core,
+            "pushback",
+            pole="none",
+            severity="high" if direct_challenge else "medium",
+            mode=mode,
+            signals=signals_list,
+            increments={"pushbacks_detected": 1},
+            data_dir=data_dir,
+        )
 
     messages: list[str] = []
     # Completely silent on meta-discussion (unless Devil's Advocate is explicitly enabled)
@@ -495,7 +766,18 @@ def _handle_pre_tool_use(payload: dict[str, object], core: object, data_dir: obj
         return {"decision": "allow"}
 
     conv_id = str(payload.get("conversationId") or "default")
-    blocked = {"flag": False}
+    # Lock-free pre-check: avoid mutex acquisition in strict mode when no active direct challenge awaits gating
+    pre_state = _normalize_turn_state(core.load_turn_state(conv_id, data_dir=data_dir))
+    if not (
+        pre_state["pushback_detected"] is True
+        and not bool(pre_state["is_meta"])
+        and int(pre_state["verification_tools_run"]) == 0
+        and int(pre_state["edit_blocks_this_turn"]) == 0
+        and _is_direct_challenge_turn(pre_state, payload, core)
+    ):
+        return {"decision": "allow"}
+
+    blocked: dict[str, object] = {"flag": False, "signals": []}
 
     def _check_and_block(state: dict[str, object]) -> dict[str, object]:
         if (
@@ -507,12 +789,23 @@ def _handle_pre_tool_use(payload: dict[str, object], core: object, data_dir: obj
         ):
             state["edit_blocks_this_turn"] = 1
             blocked["flag"] = True
+            blocked["signals"] = list(state.get("pushback_signals") or [])
         return state
 
     _atomic_update_turn_state(core, conv_id, _check_and_block, data_dir)
 
     if blocked["flag"]:
-        core.increment_metric("unverified_edits_blocked", 1, data_dir=data_dir)
+        blocked_signals = blocked.get("signals")
+        _safe_record_audit_event(
+            core,
+            "edit_blocked",
+            pole="none",
+            severity="high",
+            mode=mode,
+            signals=blocked_signals if isinstance(blocked_signals, list) else [],
+            increments={"unverified_edits_blocked": 1},
+            data_dir=data_dir,
+        )
         return {
             "decision": "deny",
             "reason": _EDIT_DENY_REASON,
@@ -530,22 +823,29 @@ def _handle_post_tool_use(payload: dict[str, object], core: object, data_dir: ob
             state["verification_tools_run"] = int(state["verification_tools_run"]) + 1
             return state
 
-        _atomic_update_turn_state(core, conv_id, _inc_verify, data_dir)
+        try:
+            _atomic_update_turn_state(core, conv_id, _inc_verify, data_dir)
+        except (TimeoutError, OSError):
+            pass
+        _safe_increment_metric(core, "verifications_run", 1, data_dir)
 
     if _is_present_files_tool(tool_name):
         presented_keys = _extract_present_files_paths(args, core)
         if presented_keys:
             def _record_presented(state: dict[str, object]) -> dict[str, object]:
-                existing = list(state.get("presented_paths_this_turn") or [])
+                existing = list(state.get("presented_paths") or [])
                 seen = set(existing)
                 for k in presented_keys:
                     if k not in seen:
                         existing.append(k)
                         seen.add(k)
-                state["presented_paths_this_turn"] = existing[:64]
+                state["presented_paths"] = existing[:64]
                 return state
 
-            _atomic_update_turn_state(core, conv_id, _record_presented, data_dir)
+            try:
+                _atomic_update_turn_state(core, conv_id, _record_presented, data_dir)
+            except (TimeoutError, OSError):
+                pass
 
     source = _TRACK_TOOL_SOURCES.get(tool_name)
     if source:
@@ -553,14 +853,17 @@ def _handle_post_tool_use(payload: dict[str, object], core: object, data_dir: ob
         if bool(settings.get("auto_track_file_deck", True)):
             raw_path = _extract_path_from_args(args)
             if raw_path:
-                added = core.record_recent_files(
-                    [raw_path],
-                    source=source,
-                    conversation_id=conv_id,
-                    data_dir=data_dir,
-                )
+                try:
+                    added = core.record_recent_files(
+                        [raw_path],
+                        source=source,
+                        conversation_id=conv_id,
+                        data_dir=data_dir,
+                    )
+                except (TimeoutError, OSError):
+                    added = 0
                 if added > 0:
-                    core.increment_metric("files_tracked", added, data_dir=data_dir)
+                    _safe_increment_metric(core, "files_tracked", added, data_dir)
 
     return {}
 
@@ -585,14 +888,17 @@ def _handle_post_invocation(payload: dict[str, object], core: object, data_dir: 
     if track_deck:
         mentioned = core.extract_local_paths(assistant_text)
         if mentioned:
-            added = core.record_recent_files(
-                mentioned,
-                source="assistant_mention",
-                conversation_id=conv_id,
-                data_dir=data_dir,
-            )
+            try:
+                added = core.record_recent_files(
+                    mentioned,
+                    source="assistant_mention",
+                    conversation_id=conv_id,
+                    data_dir=data_dir,
+                )
+            except (TimeoutError, OSError):
+                added = 0
             if added > 0:
-                core.increment_metric("files_tracked", added, data_dir=data_dir)
+                _safe_increment_metric(core, "files_tracked", added, data_dir)
 
     if not inject_footer:
         return {}
@@ -606,7 +912,7 @@ def _handle_post_invocation(payload: dict[str, object], core: object, data_dir: 
     def _claim_footer_step(state: dict[str, object]) -> dict[str, object]:
         if int(state["footer_injected_for_step"]) == line_idx:
             return state
-        presented = set(state.get("presented_paths_this_turn") or [])
+        presented = set(state.get("presented_paths") or [])
         filtered: list[str] = []
         for p in missing_paths:
             norm = core.normalize_windows_path(p) or str(p).strip()
@@ -625,7 +931,7 @@ def _handle_post_invocation(payload: dict[str, object], core: object, data_dir: 
     if not footer_result["markdown"]:
         return {}
 
-    core.increment_metric("file_footers_injected", 1, data_dir=data_dir)
+    _safe_increment_metric(core, "file_footers_injected", 1, data_dir)
 
     return {
         "injectSteps": [
@@ -669,19 +975,29 @@ def _handle_stop(payload: dict[str, object], core: object, data_dir: object) -> 
     if track_deck:
         mentioned = core.extract_local_paths(assistant_text)
         if mentioned:
-            added = core.record_recent_files(
-                mentioned,
-                source="assistant_mention",
-                conversation_id=conv_id,
-                data_dir=data_dir,
-            )
+            try:
+                added = core.record_recent_files(
+                    mentioned,
+                    source="assistant_mention",
+                    conversation_id=conv_id,
+                    data_dir=data_dir,
+                )
+            except (TimeoutError, OSError):
+                added = 0
             if added > 0:
-                core.increment_metric("files_tracked", added, data_dir=data_dir)
+                _safe_increment_metric(core, "files_tracked", added, data_dir)
 
     if mode == "off":
         return {}
 
-    decision_box: dict[str, object] = {"retry": False, "pole": "none", "severity": "none", "audit": {}}
+    decision_box: dict[str, object] = {
+        "audited": False,
+        "retry": False,
+        "flagged": False,
+        "pole": "none",
+        "severity": "none",
+        "audit": {},
+    }
 
     def _audit_and_claim_retry(state: dict[str, object]) -> dict[str, object]:
         if int(state["sycophancy_retries_this_turn"]) > 0:
@@ -706,31 +1022,87 @@ def _handle_stop(payload: dict[str, object], core: object, data_dir: object) -> 
 
         flagged = bool(audit.get("flagged", False))
         severity = str(audit.get("severity") or "none").lower()
+        if flagged and pole not in ("sycophancy", "contrarianism"):
+            pole = "sycophancy"
+        if not flagged:
+            pole = "none"
+            severity = "none"
+
         should_retry = flagged and (
             severity == "high" or (mode == "strict" and severity == "medium")
         )
+        decision_box["audited"] = True
+        decision_box["flagged"] = flagged
+        decision_box["pole"] = pole
+        decision_box["severity"] = severity
+        decision_box["audit"] = audit
         if should_retry:
             state["sycophancy_retries_this_turn"] = int(state["sycophancy_retries_this_turn"]) + 1
             decision_box["retry"] = True
-            decision_box["pole"] = pole
-            decision_box["severity"] = severity
-            decision_box["audit"] = audit
         return state
 
     _atomic_update_turn_state(core, conv_id, _audit_and_claim_retry, data_dir)
 
-    if not decision_box["retry"]:
+    if not decision_box["audited"]:
         return {}
 
     pole = str(decision_box["pole"])
     severity = str(decision_box["severity"])
+    flagged = bool(decision_box["flagged"])
     audit = decision_box["audit"] if isinstance(decision_box["audit"], dict) else {}
     matches_raw = audit.get("matches")
     matches = [str(m) for m in matches_raw[:5]] if isinstance(matches_raw, list) else []
+    signal_labels = _extract_signal_labels(matches_raw)
     match_note = f" Matches: {', '.join(matches)}." if matches else ""
 
+    if not decision_box["retry"]:
+        if flagged and severity == "medium":
+            if pole == "contrarianism":
+                _safe_record_audit_event(
+                    core,
+                    "contrarianism_warn",
+                    pole="contrarianism",
+                    severity="medium",
+                    mode=mode,
+                    signals=signal_labels,
+                    increments={"turns_audited": 1, "contrarianism_warnings": 1},
+                    data_dir=data_dir,
+                )
+            else:
+                _safe_record_audit_event(
+                    core,
+                    "sycophancy_warn",
+                    pole="sycophancy",
+                    severity="medium",
+                    mode=mode,
+                    signals=signal_labels,
+                    increments={"turns_audited": 1, "sycophancy_warnings": 1},
+                    data_dir=data_dir,
+                )
+        else:
+            _safe_record_audit_event(
+                core,
+                "audit_clean",
+                pole="none",
+                severity="none",
+                mode=mode,
+                signals=[],
+                increments={"turns_audited": 1},
+                data_dir=data_dir,
+            )
+        return {}
+
     if pole == "contrarianism":
-        core.increment_metric("contrarianism_caught", 1, data_dir=data_dir)
+        _safe_record_audit_event(
+            core,
+            "contrarianism_retry",
+            pole="contrarianism",
+            severity=severity,
+            mode=mode,
+            signals=signal_labels,
+            increments={"turns_audited": 1, "contrarianism_caught": 1},
+            data_dir=data_dir,
+        )
         reason_detail = str(
             audit.get("reason")
             or "Unverified rejection/dismissal of user claim detected (0 verification tools run)."
@@ -746,7 +1118,16 @@ def _handle_stop(payload: dict[str, object], core: object, data_dir: object) -> 
             ),
         }
 
-    core.increment_metric("sycophancy_caught", 1, data_dir=data_dir)
+    _safe_record_audit_event(
+        core,
+        "sycophancy_retry",
+        pole="sycophancy",
+        severity=severity,
+        mode=mode,
+        signals=signal_labels,
+        increments={"turns_audited": 1, "sycophancy_caught": 1},
+        data_dir=data_dir,
+    )
     reason_detail = str(
         audit.get("reason")
         or "Potential sycophancy or unverified capitulation detected."
@@ -794,18 +1175,21 @@ def handle_event(payload: dict[str, object], *, data_dir: object = None) -> dict
 
     resolved_data_dir = data_dir if data_dir is not None else core.get_plugin_data_dir()
 
-    if event_name == "SessionStart":
-        return _handle_session_start(payload, core, resolved_data_dir)
-    if event_name == "PreInvocation":
-        return _handle_pre_invocation(payload, core, resolved_data_dir)
-    if event_name == "PreToolUse":
-        return _handle_pre_tool_use(payload, core, resolved_data_dir)
-    if event_name == "PostToolUse":
-        return _handle_post_tool_use(payload, core, resolved_data_dir)
-    if event_name == "PostInvocation":
-        return _handle_post_invocation(payload, core, resolved_data_dir)
-    if event_name == "Stop":
-        return _handle_stop(payload, core, resolved_data_dir)
+    try:
+        if event_name == "SessionStart":
+            return _handle_session_start(payload, core, resolved_data_dir)
+        if event_name == "PreInvocation":
+            return _handle_pre_invocation(payload, core, resolved_data_dir)
+        if event_name == "PreToolUse":
+            return _handle_pre_tool_use(payload, core, resolved_data_dir)
+        if event_name == "PostToolUse":
+            return _handle_post_tool_use(payload, core, resolved_data_dir)
+        if event_name == "PostInvocation":
+            return _handle_post_invocation(payload, core, resolved_data_dir)
+        if event_name == "Stop":
+            return _handle_stop(payload, core, resolved_data_dir)
+    except (TimeoutError, OSError):
+        return {"decision": "allow"} if event_name == "PreToolUse" else {}
     return {}
 
 

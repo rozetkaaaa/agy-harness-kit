@@ -9,5 +9,7 @@
   "auto_track_file_deck": true,
   "compact_file_rows": true,
   "safe_script_confirm": true,
-  "updated_at": "2026-12-07T10:15:00Z"
+  "auto_check_updates": true,
+  "auto_install_updates": false,
+  "updated_at": "2026-12-09T00:00:00Z"
 }

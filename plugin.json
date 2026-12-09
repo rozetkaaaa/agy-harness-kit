@@ -1,12 +1,13 @@
 {
   "name": "agy-harness-kit",
   "displayName": "Antigravity Harness Kit",
-  "version": "2.0.0",
-  "description": "Bidirectional epistemic calibration harness (eliminating both sycophancy and unverified contrarianism), compact Linear/Geist contextual File Deck UI for Windows, and portable Antigravity 2.0 optimization presets.",
+  "version": "2.1.0",
+  "description": "Bidirectional epistemic calibration harness with live telemetry, seamless single-source embedded Windows File Deck cards, Antigravity Clone-safe locking, and GitHub auto-updates.",
+  "repository": "https://github.com/rozetkaaaa/agy-harness-kit",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Открой Harness Studio и проверь баланс калибровки и бюджет правил Antigravity",
-    "Покажи созданные файлы компактной контекстной карточкой File Deck",
+    "Открой Harness Studio и проверь баланс калибровки, телеметрию и обновления",
+    "Покажи созданные файлы встроенными карточками File Deck без дублирования ссылок",
     "Проведи сбалансированный red-team разбор моего решения с проверкой фактов"
   ]
 }

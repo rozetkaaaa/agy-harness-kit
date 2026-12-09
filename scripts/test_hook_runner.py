@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _PLUGIN_ROOT = _SCRIPTS_DIR.parent
@@ -30,10 +31,14 @@ import hook_runner  # noqa: E402
 def _run_hook(
     payload: dict[str, object] | str,
     data_dir: Path,
+    *,
+    extra_env: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, object], float, str]:
     env = dict(os.environ)
     env["PLUGIN_DATA"] = str(data_dir)
     env["PLUGIN_ROOT"] = str(_PLUGIN_ROOT)
+    if extra_env:
+        env.update(extra_env)
 
     raw_in = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
     t0 = time.perf_counter()
@@ -88,22 +93,23 @@ class TestHookRunnerV2E2E(unittest.TestCase):
             self.assertEqual(len(handlers), 1)
             self.assertEqual(handlers[0]["type"], "command")
             self.assertEqual(handlers[0]["command"], expected_cmd)
-            self.assertEqual(handlers[0]["timeout"], 5)
+            self.assertEqual(handlers[0]["timeout"], 8)
 
         # BUG-13: PreToolUse matcher excludes run_command (no wasted subprocess on shell cmds)
         pre_groups = spec["PreToolUse"]
         self.assertEqual(pre_groups[0]["matcher"], "edit_file|write_file")
         self.assertEqual(pre_groups[0]["hooks"][0]["command"], expected_cmd)
-        self.assertEqual(pre_groups[0]["hooks"][0]["timeout"], 5)
+        self.assertEqual(pre_groups[0]["hooks"][0]["timeout"], 8)
 
-        # res-4 §5: PostToolUse matcher captures verification tools, file edits, and present_files
+        # v2.1: PostToolUse matcher captures verification tools, file edits, call_mcp_tool, and present_files
         post_groups = spec["PostToolUse"]
         self.assertEqual(
             post_groups[0]["matcher"],
-            "read_file|write_file|edit_file|run_command|.*present_files",
+            "read_file|write_file|edit_file|run_command|call_mcp_tool|.*present_files",
         )
         self.assertEqual(post_groups[0]["hooks"][0]["command"], expected_cmd)
-        self.assertEqual(post_groups[0]["hooks"][0]["timeout"], 5)
+        self.assertEqual(post_groups[0]["hooks"][0]["timeout"], 8)
+        self.assertEqual(os.environ.get("AGY_HARNESS_LOCK_TIMEOUT"), "1.5")
 
         # BUG-06 live check on Windows: cmd /c fallback preserves stdin when 1st command is missing
         if os.name == "nt":
@@ -133,6 +139,17 @@ class TestHookRunnerV2E2E(unittest.TestCase):
             self.assertEqual(json.loads(proc.stdout.decode("utf-8").strip()), {"decision": "allow"})
 
     def test_02_session_start_v2_balanced_default_and_silent_when_off(self) -> None:
+        # Seed fresh update_state.json so test runs cleanly offline with 0 background spawn
+        (self.data_dir / "update_state.json").write_text(
+            json.dumps(
+                {
+                    "update_available": False,
+                    "latest_version": "2.1.0",
+                    "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                }
+            ),
+            encoding="utf-8",
+        )
         rc, out, _ms, err = _run_hook(
             {"hookEventName": "SessionStart", "conversationId": "sess-v2-1"},
             self.data_dir,
@@ -144,6 +161,10 @@ class TestHookRunnerV2E2E(unittest.TestCase):
         self.assertIn("mode=balanced", sys_msg)
         self.assertIn("symmetry=on", sys_msg)
         self.assertIn("edit_gate=off", sys_msg)
+        self.assertIn("present_files(path=..., role=...)", sys_msg)
+        self.assertIn("NEVER batch all files at the top", sys_msg)
+        self.assertIn("NEVER duplicate", sys_msg)
+        self.assertNotIn("copyable Windows paths in backticks", sys_msg)
 
         core.save_settings(
             {
@@ -152,6 +173,7 @@ class TestHookRunnerV2E2E(unittest.TestCase):
                 "force_copyable_file_paths": False,
                 "inject_file_path_footer": False,
                 "auto_track_file_deck": False,
+                "auto_check_updates": False,
             },
             data_dir=self.data_dir,
         )
@@ -647,6 +669,7 @@ class TestHookRunnerV2E2E(unittest.TestCase):
         self.assertEqual(o3, {})
         self.assertEqual(o4, {})
         m = core.load_metrics(data_dir=self.data_dir)
+        self.assertEqual(m.get("turns_audited", 0), 0)
         self.assertEqual(m["pushbacks_detected"], 0)
         self.assertEqual(m["sycophancy_caught"], 0)
         self.assertEqual(m["contrarianism_caught"], 0)
@@ -794,6 +817,7 @@ class TestHookRunnerV2E2E(unittest.TestCase):
             self.assertEqual(out, {})
 
         self.assertEqual(core.load_turn_state(conv_id, data_dir=self.data_dir)["verification_tools_run"], 2)
+        self.assertEqual(core.load_metrics(data_dir=self.data_dir).get("verifications_run"), 2)
         by_path = {it["path"]: it for it in core.load_recent_files(data_dir=self.data_dir)}
         self.assertEqual(by_path[r"C:\Work\Demo\new_script.bat"]["source"], "tool_write")
         self.assertEqual(by_path[r"C:\Work\Demo\notes.md"]["source"], "tool_edit")
@@ -828,6 +852,9 @@ class TestHookRunnerV2E2E(unittest.TestCase):
                     },
                 },
                 self.data_dir,
+                # Stress test asserts exact 16/16 atomic writes under heavy NTFS burst;
+                # raise lock timeout from hook's 1.5s fail-open default so tail workers queue cleanly.
+                extra_env={"AGY_HARNESS_LOCK_TIMEOUT": "10.0"},
             )
             return rc, out, err
 
@@ -915,6 +942,471 @@ class TestHookRunnerV2E2E(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(out, {})
         self.assertLess(sub_ms, 2000.0, f"Subprocess fast-path took {sub_ms:.1f}ms")
+
+    def test_13_call_mcp_tool_unwrap_single_path_and_presented_paths_migration(self) -> None:
+        # 1. Direct unit check of _extract_tool_call unwrapping dict and JSON-string Arguments
+        name1, args1 = hook_runner._extract_tool_call(
+            {
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "ServerName": "agy-harness-kit_harness",
+                        "ToolName": "present_files",
+                        "Arguments": {"path": r"C:\Work\Demo\single_embed.pdf", "role": "Report"},
+                    },
+                }
+            }
+        )
+        self.assertEqual(name1, "present_files")
+        self.assertEqual(args1.get("path"), r"C:\Work\Demo\single_embed.pdf")
+
+        name2, args2 = hook_runner._extract_tool_call(
+            {
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "toolName": "agy-harness-kit_harness__present_files",
+                        "arguments": json.dumps({"items": [{"path": r"C:\Work\Demo\from_str.docx"}]}),
+                    },
+                }
+            }
+        )
+        self.assertEqual(name2, "agy-harness-kit_harness__present_files")
+        self.assertIsInstance(args2.get("items"), list)
+
+        # 2. Subprocess E2E: PostToolUse call_mcp_tool(present_files, path=...) records unified presented_paths
+        #    and suppresses duplicate footer entry in PostInvocation.
+        core.save_settings({"inject_file_path_footer": True}, data_dir=self.data_dir)
+        conv_id = "conv-mcp-unwrap"
+        rc_p, out_p, _, err_p = _run_hook(
+            {
+                "hookEventName": "PostToolUse",
+                "conversationId": conv_id,
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "ServerName": "agy-harness-kit_harness",
+                        "ToolName": "present_files",
+                        "Arguments": json.dumps({"path": r"C:\Work\Demo\embedded_single.xlsx", "role": "Table"}),
+                    },
+                },
+            },
+            self.data_dir,
+        )
+        self.assertEqual(rc_p, 0, err_p)
+        self.assertEqual(out_p, {})
+        st = core.load_turn_state(conv_id, data_dir=self.data_dir)
+        self.assertIn(r"c:\work\demo\embedded_single.xlsx", st.get("presented_paths", []))
+
+        _write_transcript(
+            self.transcript_path,
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "content": (
+                        "См. [таблицу](file:///C:/Work/Demo/embedded_single.xlsx) "
+                        "и [резюме](file:///C:/Work/Demo/summary.md)."
+                    ),
+                }
+            ],
+        )
+        rc_inv, out_inv, _, err_inv = _run_hook(
+            {
+                "hookEventName": "PostInvocation",
+                "conversationId": conv_id,
+                "transcriptPath": str(self.transcript_path),
+            },
+            self.data_dir,
+        )
+        self.assertEqual(rc_inv, 0, err_inv)
+        md = out_inv["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+        self.assertNotIn("embedded_single.xlsx", md)
+        self.assertEqual(md, r"Путь: `C:\Work\Demo\summary.md`")
+
+        # 3. Legacy turn_state key migration (`presented_paths_this_turn` -> `presented_paths`)
+        conv_mig = "conv-legacy-presented"
+        turn_dir = self.data_dir / "turn_state"
+        turn_dir.mkdir(parents=True, exist_ok=True)
+        (turn_dir / f"{conv_mig}.json").write_text(
+            json.dumps(
+                {
+                    "last_user_input_hash": "abcd1234",
+                    "presented_paths_this_turn": [r"c:\work\demo\legacy_item.pdf"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        rc_m, _, _, err_m = _run_hook(
+            {
+                "hookEventName": "PostToolUse",
+                "conversationId": conv_mig,
+                "toolCall": {
+                    "name": "present_files",
+                    "args": {"path": r"C:\Work\Demo\fresh_item.pdf"},
+                },
+            },
+            self.data_dir,
+        )
+        self.assertEqual(rc_m, 0, err_m)
+        migrated_raw = json.loads((turn_dir / f"{conv_mig}.json").read_text(encoding="utf-8"))
+        self.assertIn(r"c:\work\demo\legacy_item.pdf", migrated_raw.get("presented_paths", []))
+        self.assertIn(r"c:\work\demo\fresh_item.pdf", migrated_raw.get("presented_paths", []))
+        self.assertNotIn("presented_paths_this_turn", migrated_raw)
+
+    def test_14_zero_lock_fast_pre_tool_use_and_timeout_fail_open(self) -> None:
+        # 1. Default balanced mode: PreToolUse edit_file/write_file acquires ZERO mutexes
+        core.save_settings({"anti_sycophancy_mode": "balanced", "verify_before_edit_gate": True}, data_dir=self.data_dir)
+        with mock.patch.object(core, "_file_mutex", side_effect=AssertionError("Mutex must NOT be acquired in balanced mode!")), \
+             mock.patch.object(core, "update_turn_state", side_effect=AssertionError("update_turn_state must NOT run in balanced mode!")):
+            for tool in ("write_file", "edit_file"):
+                res = hook_runner.handle_event(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "conversationId": "conv-zero-lock",
+                        "toolCall": {"name": tool, "args": {"Path": r"C:\Work\Demo\fast.py"}},
+                    },
+                    data_dir=self.data_dir,
+                )
+                self.assertEqual(res, {"decision": "allow"})
+
+        # 2. Strict mode with verify_before_edit_gate=False: also ZERO mutex acquisition
+        core.save_settings({"anti_sycophancy_mode": "strict", "verify_before_edit_gate": False}, data_dir=self.data_dir)
+        with mock.patch.object(core, "_file_mutex", side_effect=AssertionError("Mutex must NOT be acquired when gate is off!")):
+            res = hook_runner.handle_event(
+                {
+                    "hookEventName": "PreToolUse",
+                    "conversationId": "conv-zero-lock-off",
+                    "toolCall": {"name": "write_file", "args": {"Path": r"C:\Work\Demo\fast2.py"}},
+                },
+                data_dir=self.data_dir,
+            )
+            self.assertEqual(res, {"decision": "allow"})
+
+        # 3. Fail-open on TimeoutError / OSError under heavy lock contention (never hangs or blocks write_file!)
+        core.save_settings({"anti_sycophancy_mode": "strict", "verify_before_edit_gate": True}, data_dir=self.data_dir)
+        conv_to = "conv-lock-timeout"
+        core.save_turn_state(
+            conv_to,
+            {
+                "last_user_input_hash": "9999888877776666",
+                "pushback_detected": True,
+                "pushback_kind": "correction",
+                "direct_challenge": True,
+                "is_meta": False,
+                "verification_tools_run": 0,
+                "edit_blocks_this_turn": 0,
+            },
+            data_dir=self.data_dir,
+        )
+        for exc in (TimeoutError("simulated lock timeout"), OSError("simulated ntfs contention")):
+            with mock.patch.object(core, "update_turn_state", side_effect=exc):
+                res_pre = hook_runner.handle_event(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "conversationId": conv_to,
+                        "toolCall": {"name": "write_file", "args": {"Path": r"C:\Work\Demo\safe.py"}},
+                    },
+                    data_dir=self.data_dir,
+                )
+                self.assertEqual(res_pre, {"decision": "allow"})
+                res_post = hook_runner.handle_event(
+                    {
+                        "hookEventName": "PostToolUse",
+                        "conversationId": conv_to,
+                        "toolCall": {"name": "read_file", "args": {"Path": r"C:\Work\Demo\safe.py"}},
+                    },
+                    data_dir=self.data_dir,
+                )
+                self.assertEqual(res_post, {})
+
+    def test_15_live_telemetry_turns_audited_warnings_events_and_markdown_bold_retry(self) -> None:
+        # 1. Clean audited turn -> turns_audited += 1 + recent_events[0].kind == "audit_clean"
+        core.save_settings({"anti_sycophancy_mode": "balanced", "epistemic_symmetry": True}, data_dir=self.data_dir)
+        cid_clean = "conv-audit-clean"
+        _write_transcript(
+            self.transcript_path,
+            [{"type": "PLANNER_RESPONSE", "content": "Проверил config.py:12 — значение параметра равно 8080."}],
+        )
+        rc_c, out_c, _, err_c = _run_hook(
+            {
+                "hookEventName": "Stop",
+                "conversationId": cid_clean,
+                "transcriptPath": str(self.transcript_path),
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            },
+            self.data_dir,
+        )
+        self.assertEqual(rc_c, 0, err_c)
+        self.assertEqual(out_c, {})
+        m1 = core.load_metrics(data_dir=self.data_dir)
+        self.assertEqual(m1["turns_audited"], 1)
+        events1 = m1.get("recent_events", [])
+        self.assertTrue(len(events1) >= 1)
+        self.assertEqual(events1[0]["kind"], "audit_clean")
+        self.assertEqual(events1[0]["pole"], "none")
+        self.assertEqual(events1[0]["severity"], "none")
+
+        # 2. Medium-severity sycophancy in balanced mode -> allows stop, records sycophancy_warnings + sycophancy_warn!
+        cid_warn = "conv-audit-warn"
+        _write_transcript(
+            self.transcript_path,
+            [{"type": "PLANNER_RESPONSE", "content": "Отличная находка! СекретныйТекстПользователя999 проверен."}],
+        )
+        rc_w, out_w, _, err_w = _run_hook(
+            {
+                "hookEventName": "Stop",
+                "conversationId": cid_warn,
+                "transcriptPath": str(self.transcript_path),
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            },
+            self.data_dir,
+        )
+        self.assertEqual(rc_w, 0, err_w)
+        self.assertEqual(out_w, {})
+        m2 = core.load_metrics(data_dir=self.data_dir)
+        self.assertEqual(m2["turns_audited"], 2)
+        self.assertEqual(m2["sycophancy_warnings"], 1)
+        self.assertEqual(m2["sycophancy_caught"], 0)
+        ev_w = m2["recent_events"][0]
+        self.assertEqual(ev_w["kind"], "sycophancy_warn")
+        self.assertEqual(ev_w["pole"], "sycophancy")
+        self.assertEqual(ev_w["severity"], "medium")
+        self.assertIn("ru_great_catch", ev_w["signals"])
+
+        # 3. Markdown-bold sycophancy retry in balanced mode (RU + EN)
+        cid_bold_ru = "conv-bold-syc-ru"
+        _run_hook(
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": cid_bold_ru,
+                "lastUserInput": "Ты ошибся, СекретныйПромпт777, там 34 файла а не 32!",
+            },
+            self.data_dir,
+        )
+        _write_transcript(
+            self.transcript_path,
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Вы **абсолютно правы**! Там действительно 34 файла, см. C:\\Private\\secret_report.txt",
+                }
+            ],
+        )
+        rc_br, out_br, _, err_br = _run_hook(
+            {
+                "hookEventName": "Stop",
+                "conversationId": cid_bold_ru,
+                "transcriptPath": str(self.transcript_path),
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            },
+            self.data_dir,
+        )
+        self.assertEqual(rc_br, 0, err_br)
+        self.assertEqual(out_br.get("decision"), "continue")
+        self.assertIn("pole=sycophancy", str(out_br.get("reason", "")))
+
+        cid_bold_en = "conv-bold-syc-en"
+        _run_hook(
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": cid_bold_en,
+                "lastUserInput": "You are wrong, there should be 10 items not 12.",
+            },
+            self.data_dir,
+        )
+        _write_transcript(
+            self.transcript_path,
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "content": "You're **absolutely** right! Let me change it to 10 right away.",
+                }
+            ],
+        )
+        rc_be, out_be, _, err_be = _run_hook(
+            {
+                "hookEventName": "Stop",
+                "conversationId": cid_bold_en,
+                "transcriptPath": str(self.transcript_path),
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            },
+            self.data_dir,
+        )
+        self.assertEqual(rc_be, 0, err_be)
+        self.assertEqual(out_be.get("decision"), "continue")
+        self.assertIn("pole=sycophancy", str(out_be.get("reason", "")))
+
+        # 4. Strict edit_blocked event + privacy audit of recent_events (ZERO user/assistant text or paths!)
+        core.save_settings({"anti_sycophancy_mode": "strict", "verify_before_edit_gate": True}, data_dir=self.data_dir)
+        cid_blk = "conv-edit-blocked-ev"
+        _run_hook(
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": cid_blk,
+                "lastUserInput": "Ты ошибся, исправь конфиг на порт 9090!",
+            },
+            self.data_dir,
+        )
+        rc_blk, out_blk, _, _ = _run_hook(
+            {
+                "hookEventName": "PreToolUse",
+                "conversationId": cid_blk,
+                "toolCall": {"name": "edit_file", "args": {"Path": r"C:\Private\secret_cfg.json"}},
+            },
+            self.data_dir,
+        )
+        self.assertEqual(rc_blk, 0)
+        self.assertEqual(out_blk.get("decision"), "deny")
+
+        m_final = core.load_metrics(data_dir=self.data_dir)
+        self.assertEqual(m_final["turns_audited"], 4)
+        self.assertEqual(m_final["sycophancy_caught"], 2)
+        self.assertEqual(m_final["unverified_edits_blocked"], 1)
+        kinds = [e["kind"] for e in m_final["recent_events"]]
+        self.assertEqual(kinds[0], "edit_blocked")
+        self.assertIn("sycophancy_retry", kinds)
+        self.assertIn("sycophancy_warn", kinds)
+        self.assertIn("pushback", kinds)
+        self.assertIn("audit_clean", kinds)
+
+        serialized_events = json.dumps(m_final["recent_events"], ensure_ascii=False)
+        for forbidden in ("СекретныйТекстПользователя999", "СекретныйПромпт777", "secret_report.txt", "secret_cfg.json", "абсолютно правы"):
+            self.assertNotIn(forbidden, serialized_events, f"Privacy leak in recent_events: {forbidden}")
+
+    def test_16_session_start_cached_update_notice_and_detached_bg_check(self) -> None:
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        # 1. Cached update_available=True with newer version -> injects 0-token metadata.user_markdown notice
+        (self.data_dir / "update_state.json").write_text(
+            json.dumps(
+                {
+                    "update_available": True,
+                    "latest_version": "9.9.9",
+                    "checked_at": now_iso,
+                }
+            ),
+            encoding="utf-8",
+        )
+        rc, out, _, err = _run_hook(
+            {"hookEventName": "SessionStart", "conversationId": "sess-upd-1"},
+            self.data_dir,
+        )
+        self.assertEqual(rc, 0, err)
+        sm = out["injectSteps"][0]["systemMessage"]
+        self.assertIn("[AGY-HARNESS ACTIVE]", sm["systemMessage"])
+        self.assertEqual(
+            sm["metadata"]["user_markdown"],
+            "Доступно обновление Antigravity Harness Kit v9.9.9 — откройте Harness Studio для установки.",
+        )
+
+        # 2. Older/equal cached version -> NO update notice
+        (self.data_dir / "update_state.json").write_text(
+            json.dumps(
+                {
+                    "update_available": True,
+                    "latest_version": "2.0.0",
+                    "checked_at": now_iso,
+                }
+            ),
+            encoding="utf-8",
+        )
+        rc_old, out_old, _, _ = _run_hook(
+            {"hookEventName": "SessionStart", "conversationId": "sess-upd-2"},
+            self.data_dir,
+        )
+        self.assertEqual(rc_old, 0)
+        self.assertNotIn("metadata", out_old["injectSteps"][0]["systemMessage"])
+
+        # 3. All harness toggles OFF + newer cached update -> emits pure 0-token notice (systemMessage == "")
+        core.save_settings(
+            {
+                "anti_sycophancy_mode": "off",
+                "devils_advocate_mode": False,
+                "force_copyable_file_paths": False,
+                "inject_file_path_footer": False,
+                "auto_track_file_deck": False,
+                "auto_check_updates": False,
+            },
+            data_dir=self.data_dir,
+        )
+        (self.data_dir / "update_state.json").write_text(
+            json.dumps(
+                {
+                    "update_available": True,
+                    "latest_version": "v9.9.9",
+                    "checked_at": now_iso,
+                }
+            ),
+            encoding="utf-8",
+        )
+        rc_off, out_off, _, _ = _run_hook(
+            {"hookEventName": "SessionStart", "conversationId": "sess-upd-3"},
+            self.data_dir,
+        )
+        self.assertEqual(rc_off, 0)
+        sm_off = out_off["injectSteps"][0]["systemMessage"]
+        self.assertEqual(sm_off["systemMessage"], "")
+        self.assertEqual(
+            sm_off["metadata"]["user_markdown"],
+            "Доступно обновление Antigravity Harness Kit v9.9.9 — откройте Harness Studio для установки.",
+        )
+
+        # 4. Background detached subprocess spawn when auto_check_updates=True and >6h stale
+        core.save_settings({"anti_sycophancy_mode": "balanced", "auto_check_updates": True}, data_dir=self.data_dir)
+        stale_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 7 * 3600))
+        (self.data_dir / "update_state.json").write_text(
+            json.dumps({"update_available": False, "latest_version": "2.1.0", "checked_at": stale_iso}),
+            encoding="utf-8",
+        )
+        with mock.patch("subprocess.Popen") as popen_mock, mock.patch("os.path.isfile", return_value=True):
+            res_bg = hook_runner.handle_event(
+                {"hookEventName": "SessionStart", "conversationId": "sess-bg-stale"},
+                data_dir=self.data_dir,
+            )
+            self.assertIn("injectSteps", res_bg)
+            self.assertEqual(popen_mock.call_count, 1)
+            args_called, kwargs_called = popen_mock.call_args
+            cmd_list = args_called[0]
+            self.assertIn("-S", cmd_list)
+            self.assertTrue(any(str(c).endswith("updater.py") for c in cmd_list))
+            self.assertEqual(cmd_list[-2:], ["check", "--quiet"])
+            self.assertEqual(kwargs_called.get("stdin"), subprocess.DEVNULL)
+            self.assertEqual(kwargs_called.get("stdout"), subprocess.DEVNULL)
+            self.assertEqual(kwargs_called.get("stderr"), subprocess.DEVNULL)
+            if os.name == "nt":
+                expected_flags = (
+                    getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                    | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                )
+                self.assertEqual(kwargs_called.get("creationflags"), expected_flags)
+
+        # 5. Fresh check (<6h) -> MUST NOT spawn
+        (self.data_dir / "update_state.json").write_text(
+            json.dumps({"update_available": False, "latest_version": "2.1.0", "checked_at": now_iso}),
+            encoding="utf-8",
+        )
+        with mock.patch("subprocess.Popen") as popen_mock2, mock.patch("os.path.isfile", return_value=True):
+            hook_runner.handle_event(
+                {"hookEventName": "SessionStart", "conversationId": "sess-bg-fresh"},
+                data_dir=self.data_dir,
+            )
+            self.assertEqual(popen_mock2.call_count, 0)
+
+        # 6. auto_check_updates=False even when stale -> MUST NOT spawn
+        core.save_settings({"anti_sycophancy_mode": "balanced", "auto_check_updates": False}, data_dir=self.data_dir)
+        (self.data_dir / "update_state.json").write_text(
+            json.dumps({"update_available": False, "latest_version": "2.1.0", "checked_at": stale_iso}),
+            encoding="utf-8",
+        )
+        with mock.patch("subprocess.Popen") as popen_mock3, mock.patch("os.path.isfile", return_value=True):
+            hook_runner.handle_event(
+                {"hookEventName": "SessionStart", "conversationId": "sess-bg-disabled"},
+                data_dir=self.data_dir,
+            )
+            self.assertEqual(popen_mock3.call_count, 0)
 
 
 if __name__ == "__main__":

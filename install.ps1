@@ -4,7 +4,8 @@
 
 .DESCRIPTION
     Copies clean plugin files into the Antigravity plugins directory (default:
-    ~/.gemini/config/plugins/agy-harness-kit), seeds calibrated v2.0 defaults
+    ~/.gemini/config/plugins/agy-harness-kit), ensures defaults/update_channel.json
+    is installed for automatic GitHub update checks, seeds calibrated v2.1 defaults
     from defaults/settings.preset.json into PLUGIN_DATA/settings.json without
     clobbering existing user settings, adapts mcp_config.json if only `py -3`
     is installed on the target PC, and runs verify_plugin.py.
@@ -110,21 +111,22 @@ if ([string]::IsNullOrWhiteSpace($DataDir)) {
 }
 $DataFull = [System.IO.Path]::GetFullPath($DataDir)
 
-Write-Host "=== Antigravity Harness Kit Installer (Windows) ===" -ForegroundColor Cyan
+Write-Host "=== Antigravity Harness Kit v2.1 Installer (Windows) ===" -ForegroundColor Cyan
 Write-Host "  Source : $SourceDir"
 Write-Host "  Target : $TargetFull"
 Write-Host "  Data   : $DataFull"
 
 $ExcludedDirs = @(
-    ".git", "node_modules", "__pycache__", ".venv", "venv",
+    ".git", ".github", "node_modules", "__pycache__", ".venv", "venv",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".vscode", ".idea",
-    "turn_state", "plugin-data", "plugin_data", "screenshots"
+    "turn_state", "plugin-data", "plugin_data", "backups", "screenshots"
 )
 $ExcludedFiles = @(
-    "recent_files.json", "metrics.json", "settings.json", "config.json",
+    "recent_files.json", "metrics.json", "settings.json", "update_state.json",
+    "config.json", "release_manifest.json", "SHA256SUMS.txt",
     ".env", ".coverage", ".DS_Store", "Thumbs.db", "package-lock.json"
 )
-$ExcludedExts = @(".pyc", ".pyo", ".pyd", ".log", ".tmp", ".lock", ".bak", ".pem", ".key", ".zip")
+$ExcludedExts = @(".pyc", ".pyo", ".pyd", ".log", ".tmp", ".lock", ".bak", ".pem", ".key", ".zip", ".sha256")
 
 if (-not (Test-Path -LiteralPath $TargetFull)) {
     New-Item -ItemType Directory -Path $TargetFull -Force | Out-Null
@@ -171,6 +173,22 @@ while ($Stack.Count -gt 0) {
 }
 
 Write-Host "  [OK] Copied $CopiedCount clean plugin file(s)." -ForegroundColor Green
+
+# Ensure defaults/update_channel.json is present for cross-device auto-updates
+$SrcChannelFile = Join-Path (Join-Path $SourceDir "defaults") "update_channel.json"
+$DstChannelFile = Join-Path (Join-Path $TargetFull "defaults") "update_channel.json"
+if ((Test-Path -LiteralPath $SrcChannelFile) -and (-not (Test-Path -LiteralPath $DstChannelFile))) {
+    $DstDefaultsDir = Split-Path -Parent $DstChannelFile
+    if (-not (Test-Path -LiteralPath $DstDefaultsDir)) {
+        New-Item -ItemType Directory -Path $DstDefaultsDir -Force | Out-Null
+    }
+    Copy-Item -LiteralPath $SrcChannelFile -Destination $DstChannelFile -Force
+}
+if (Test-Path -LiteralPath $DstChannelFile) {
+    Write-Host "  [OK] Installed update channel config -> $DstChannelFile." -ForegroundColor Green
+} else {
+    Write-Warning "defaults/update_channel.json not found; auto-updates will require channel config."
+}
 
 # Seed defaults/settings.preset.json -> PLUGIN_DATA/settings.json (UTF-8 without BOM)
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -244,8 +262,9 @@ if ($null -eq $PyExe) {
 }
 
 Write-Host ""
-Write-Host "Installation complete!" -ForegroundColor Green
+Write-Host "Installation complete (Antigravity Harness Kit v2.1.0)!" -ForegroundColor Green
 Write-Host "Next steps in Antigravity 2.0:"
 Write-Host "  1. Open Customizations -> Antigravity Harness Kit (or click customization://agy-harness-kit)."
 Write-Host "  2. Open Side Pane -> 'Harness & Files' or Global Sidebar -> 'Harness Kit'."
-Write-Host "  3. No restart needed (Antigravity live-reloads plugins; config.json was not modified)."
+Write-Host "  3. Updates: background checks run automatically every 6h; apply in 1 click inside Harness Studio or run .\update.ps1."
+Write-Host "  4. No restart needed (Antigravity live-reloads plugins; ~/.gemini/config/config.json was not modified)."

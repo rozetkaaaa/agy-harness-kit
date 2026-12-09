@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Antigravity Harness Kit Installer (macOS / Linux)
+# Antigravity Harness Kit v2.1 Installer (macOS / Linux)
 # Copies clean plugin files into ~/.gemini/config/plugins/agy-harness-kit,
-# seeds calibrated toggles from defaults/settings.preset.json into PLUGIN_DATA,
+# ensures defaults/update_channel.json is installed for automatic GitHub updates,
+# seeds calibrated v2.1 toggles from defaults/settings.preset.json into PLUGIN_DATA,
 # adapts mcp_config.json to python3 when `python` is absent, and runs verify_plugin.py.
 # Never modifies ~/.gemini/config/config.json.
 
@@ -103,7 +104,7 @@ if [[ -z "$DATA_DIR" ]]; then
   fi
 fi
 
-echo "=== Antigravity Harness Kit Installer (macOS / Linux) ==="
+echo "=== Antigravity Harness Kit v2.1 Installer (macOS / Linux) ==="
 echo "  Source : $SCRIPT_DIR"
 echo "  Target : $TARGET_FULL"
 echo "  Data   : $DATA_DIR"
@@ -123,15 +124,16 @@ from pathlib import Path
 src = Path(sys.argv[1]).resolve()
 dst = Path(sys.argv[2]).resolve()
 excl_dirs = {
-    ".git", "node_modules", "__pycache__", ".venv", "venv",
+    ".git", ".github", "node_modules", "__pycache__", ".venv", "venv",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".vscode", ".idea",
-    "turn_state", "plugin-data", "plugin_data", "screenshots",
+    "turn_state", "plugin-data", "plugin_data", "backups", "screenshots",
 }
 excl_files = {
-    "recent_files.json", "metrics.json", "settings.json", "config.json",
+    "recent_files.json", "metrics.json", "settings.json", "update_state.json",
+    "config.json", "release_manifest.json", "SHA256SUMS.txt",
     ".env", ".coverage", ".DS_Store", "Thumbs.db", "package-lock.json",
 }
-excl_exts = {".pyc", ".pyo", ".pyd", ".log", ".tmp", ".lock", ".bak", ".pem", ".key", ".zip"}
+excl_exts = {".pyc", ".pyo", ".pyd", ".log", ".tmp", ".lock", ".bak", ".pem", ".key", ".zip", ".sha256"}
 
 copied = 0
 for root, dirs, files in os.walk(src):
@@ -152,15 +154,27 @@ print(f"  [OK] Copied {copied} clean plugin file(s).")
 PYEOF
 else
   echo "Warning: Python 3.9+ not found; falling back to tar copy." >&2
-  (cd "$SCRIPT_DIR" && tar --exclude='.git' --exclude='node_modules' --exclude='__pycache__' \
-    --exclude='*.pyc' --exclude='*.zip' --exclude='recent_files.json' --exclude='metrics.json' \
-    --exclude='settings.json' --exclude='turn_state' --exclude='plugin-data' \
-    --exclude='plugin_data' --exclude='.env' -cf - .) | (cd "$TARGET_FULL" && tar -xf -)
+  (cd "$SCRIPT_DIR" && tar --exclude='.git' --exclude='.github' --exclude='node_modules' --exclude='__pycache__' \
+    --exclude='*.pyc' --exclude='*.zip' --exclude='*.sha256' --exclude='recent_files.json' --exclude='metrics.json' \
+    --exclude='settings.json' --exclude='update_state.json' --exclude='release_manifest.json' --exclude='SHA256SUMS.txt' \
+    --exclude='turn_state' --exclude='plugin-data' --exclude='plugin_data' --exclude='backups' \
+    --exclude='.env' -cf - .) | (cd "$TARGET_FULL" && tar -xf -)
 fi
 
 chmod +x "$TARGET_FULL/install.sh" 2>/dev/null || true
+chmod +x "$TARGET_FULL/update.sh" 2>/dev/null || true
 chmod +x "$TARGET_FULL/scripts/"*.py 2>/dev/null || true
 chmod +x "$TARGET_FULL/server/mcp_server.py" 2>/dev/null || true
+
+if [[ -f "$SCRIPT_DIR/defaults/update_channel.json" && ! -f "$TARGET_FULL/defaults/update_channel.json" ]]; then
+  mkdir -p "$TARGET_FULL/defaults"
+  cp "$SCRIPT_DIR/defaults/update_channel.json" "$TARGET_FULL/defaults/update_channel.json"
+fi
+if [[ -f "$TARGET_FULL/defaults/update_channel.json" ]]; then
+  echo "  [OK] Installed update channel config -> $TARGET_FULL/defaults/update_channel.json"
+else
+  echo "Warning: defaults/update_channel.json not found; auto-updates will require channel config." >&2
+fi
 
 mkdir -p "$DATA_DIR"
 PRESET_FILE="$TARGET_FULL/defaults/settings.preset.json"
@@ -192,8 +206,9 @@ else
 fi
 
 echo ""
-echo "Installation complete!"
+echo "Installation complete (Antigravity Harness Kit v2.1.0)!"
 echo "Next steps in Antigravity 2.0:"
 echo "  1. Open Customizations -> Antigravity Harness Kit (customization://agy-harness-kit)."
 echo "  2. Open Side Pane -> 'Harness & Files' or Global Sidebar -> 'Harness Kit'."
-echo "  3. No restart needed (config.json was not modified)."
+echo "  3. Updates: background checks run automatically every 6h; apply in 1 click inside Harness Studio or run ./update.sh."
+echo "  4. No restart needed (~/.gemini/config/config.json was not modified)."

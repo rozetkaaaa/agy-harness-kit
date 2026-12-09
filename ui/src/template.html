@@ -4,1830 +4,19 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Antigravity Harness Kit</title>
-  <style>
-    :root {
-      /* === Light Fallbacks (Linear / Vercel Geist / Radix Neutral, WCAG AA >=4.5:1) === */
-      --fb-bg-primary: #ffffff;
-      --fb-bg-secondary: #fafafa;
-      --fb-bg-tertiary: #f4f4f5;
-      --fb-surface-hover: rgba(9, 9, 11, 0.045);
-      --fb-surface-active: rgba(9, 9, 11, 0.08);
-      --fb-surface-subtle: rgba(9, 9, 11, 0.05);
-
-      --fb-text-primary: #09090b;
-      --fb-text-secondary: #52525b;
-      --fb-text-tertiary: #6b7280;
-      --fb-text-inverse: #ffffff;
-
-      --fb-hairline: rgba(9, 9, 11, 0.11);
-      --fb-hairline-strong: rgba(9, 9, 11, 0.20);
-
-      --fb-accent: #4f46e5;
-      --fb-accent-hover: #4338ca;
-      --fb-accent-subtle: rgba(79, 70, 229, 0.09);
-
-      --fb-success-bg: rgba(16, 185, 129, 0.10);
-      --fb-success-text: #047857;
-      --fb-success-border: rgba(16, 185, 129, 0.28);
-
-      --fb-warning-bg: rgba(245, 158, 11, 0.11);
-      --fb-warning-text: #b45309;
-      --fb-warning-border: rgba(245, 158, 11, 0.30);
-
-      --fb-danger-bg: rgba(239, 68, 68, 0.10);
-      --fb-danger-text: #b91c1c;
-      --fb-danger-border: rgba(239, 68, 68, 0.28);
-      --fb-danger-solid: #dc2626;
-
-      --fb-info-bg: rgba(59, 130, 246, 0.09);
-      --fb-info-text: #1d4ed8;
-      --fb-info-border: rgba(59, 130, 246, 0.26);
-
-      --fb-tooltip-bg: #18181b;
-      --fb-tooltip-text: #fafafa;
-      --fb-scrim: rgba(9, 9, 11, 0.45);
-      --fb-modal-shadow: 0 12px 32px rgba(9, 9, 11, 0.16);
-      --fb-shadow-sm: 0 1px 2px rgba(9, 9, 11, 0.06);
-
-      color-scheme: light dark;
-    }
-
-    @media (prefers-color-scheme: dark) {
-      :root:not([data-theme="light"]) {
-        --fb-bg-primary: #0e1014;
-        --fb-bg-secondary: #14171d;
-        --fb-bg-tertiary: #1c2029;
-        --fb-surface-hover: rgba(255, 255, 255, 0.055);
-        --fb-surface-active: rgba(255, 255, 255, 0.095);
-        --fb-surface-subtle: rgba(255, 255, 255, 0.065);
-
-        --fb-text-primary: #f4f5f7;
-        --fb-text-secondary: #a1a8b5;
-        --fb-text-tertiary: #7e8694;
-        --fb-text-inverse: #0b0d11;
-
-        --fb-hairline: rgba(255, 255, 255, 0.10);
-        --fb-hairline-strong: rgba(255, 255, 255, 0.18);
-
-        --fb-accent: #7c85f9;
-        --fb-accent-hover: #9098fb;
-        --fb-accent-subtle: rgba(124, 133, 249, 0.14);
-
-        --fb-success-bg: rgba(16, 185, 129, 0.13);
-        --fb-success-text: #6ee7b7;
-        --fb-success-border: rgba(16, 185, 129, 0.28);
-
-        --fb-warning-bg: rgba(245, 158, 11, 0.13);
-        --fb-warning-text: #fcd34d;
-        --fb-warning-border: rgba(245, 158, 11, 0.30);
-
-        --fb-danger-bg: rgba(239, 68, 68, 0.14);
-        --fb-danger-text: #fca5a5;
-        --fb-danger-border: rgba(239, 68, 68, 0.30);
-        --fb-danger-solid: #ef4444;
-
-        --fb-info-bg: rgba(96, 165, 250, 0.13);
-        --fb-info-text: #93c5fd;
-        --fb-info-border: rgba(96, 165, 250, 0.28);
-
-        --fb-tooltip-bg: #f4f5f7;
-        --fb-tooltip-text: #0e1014;
-        --fb-scrim: rgba(0, 0, 0, 0.62);
-        --fb-modal-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
-        --fb-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
-      }
-    }
-
-    :root[data-theme="dark"] {
-      --fb-bg-primary: #0e1014;
-      --fb-bg-secondary: #14171d;
-      --fb-bg-tertiary: #1c2029;
-      --fb-surface-hover: rgba(255, 255, 255, 0.055);
-      --fb-surface-active: rgba(255, 255, 255, 0.095);
-      --fb-surface-subtle: rgba(255, 255, 255, 0.065);
-
-      --fb-text-primary: #f4f5f7;
-      --fb-text-secondary: #a1a8b5;
-      --fb-text-tertiary: #7e8694;
-      --fb-text-inverse: #0b0d11;
-
-      --fb-hairline: rgba(255, 255, 255, 0.10);
-      --fb-hairline-strong: rgba(255, 255, 255, 0.18);
-
-      --fb-accent: #7c85f9;
-      --fb-accent-hover: #9098fb;
-      --fb-accent-subtle: rgba(124, 133, 249, 0.14);
-
-      --fb-success-bg: rgba(16, 185, 129, 0.13);
-      --fb-success-text: #6ee7b7;
-      --fb-success-border: rgba(16, 185, 129, 0.28);
-
-      --fb-warning-bg: rgba(245, 158, 11, 0.13);
-      --fb-warning-text: #fcd34d;
-      --fb-warning-border: rgba(245, 158, 11, 0.30);
-
-      --fb-danger-bg: rgba(239, 68, 68, 0.14);
-      --fb-danger-text: #fca5a5;
-      --fb-danger-border: rgba(239, 68, 68, 0.30);
-      --fb-danger-solid: #ef4444;
-
-      --fb-info-bg: rgba(96, 165, 250, 0.13);
-      --fb-info-text: #93c5fd;
-      --fb-info-border: rgba(96, 165, 250, 0.28);
-
-      --fb-tooltip-bg: #f4f5f7;
-      --fb-tooltip-text: #0e1014;
-      --fb-scrim: rgba(0, 0, 0, 0.62);
-      --fb-modal-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
-      --fb-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
-    }
-
-    :root {
-      /* === Host-First Semantic Aliases === */
-      --bg-primary: var(--color-background-primary, var(--fb-bg-primary));
-      --bg-secondary: var(--color-background-secondary, var(--fb-bg-secondary));
-      --bg-tertiary: var(--color-background-tertiary, var(--fb-bg-tertiary));
-      --surface-hover: var(--fb-surface-hover);
-      --surface-active: var(--fb-surface-active);
-      --surface-subtle: var(--fb-surface-subtle);
-
-      --text-primary: var(--color-text-primary, var(--fb-text-primary));
-      --text-secondary: var(--color-text-secondary, var(--fb-text-secondary));
-      --text-tertiary: var(--color-text-tertiary, var(--fb-text-tertiary));
-      --text-inverse: var(--color-text-inverse, var(--fb-text-inverse));
-
-      --hairline: var(--color-border-secondary, var(--fb-hairline));
-      --hairline-strong: var(--color-border-primary, var(--fb-hairline-strong));
-
-      --accent: var(--color-ring-primary, var(--fb-accent));
-      --accent-hover: var(--fb-accent-hover);
-      --accent-subtle: var(--fb-accent-subtle);
-
-      --success-bg: var(--color-background-success, var(--fb-success-bg));
-      --success-text: var(--color-text-success, var(--fb-success-text));
-      --success-border: var(--color-border-success, var(--fb-success-border));
-      --warning-bg: var(--color-background-warning, var(--fb-warning-bg));
-      --warning-text: var(--color-text-warning, var(--fb-warning-text));
-      --warning-border: var(--color-border-warning, var(--fb-warning-border));
-      --danger-bg: var(--color-background-danger, var(--fb-danger-bg));
-      --danger-text: var(--color-text-danger, var(--fb-danger-text));
-      --danger-border: var(--color-border-danger, var(--fb-danger-border));
-      --info-bg: var(--color-background-info, var(--fb-info-bg));
-      --info-text: var(--color-text-info, var(--fb-info-text));
-      --info-border: var(--color-border-info, var(--fb-info-border));
-
-      /* === 4px Grid, Radii, Typography, Motion === */
-      --sp-1: 4px;
-      --sp-2: 8px;
-      --sp-3: 12px;
-      --sp-4: 16px;
-      --r-xs: 4px;
-      --r-sm: 6px;
-      --r-md: 8px;
-      --r-lg: 10px;
-      --r-pill: 999px;
-
-      --font-ui: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Noto Sans", sans-serif);
-      --font-mono: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, "Liberation Mono", Menlo, monospace;
-
-      --dur-fast: 120ms;
-      --dur-base: 160ms;
-      --ease-ui: cubic-bezier(0.2, 0, 0, 1);
-    }
-
-    *, *::before, *::after {
-      box-sizing: border-box;
-    }
-
-    html, body {
-      margin: 0;
-      padding: 0;
-      background: var(--bg-primary);
-      color: var(--text-primary);
-      font-family: var(--font-ui);
-      font-size: 13px;
-      line-height: 1.4;
-      -webkit-font-smoothing: antialiased;
-      overflow-x: hidden;
-    }
-
-    .svg-sprite {
-      position: absolute;
-      width: 0;
-      height: 0;
-      overflow: hidden;
-      pointer-events: none;
-    }
-
-    .ic {
-      display: inline-block;
-      width: 15px;
-      height: 15px;
-      flex-shrink: 0;
-      vertical-align: middle;
-    }
-
-    .ic-14 { width: 14px; height: 14px; }
-    .ic-16 { width: 16px; height: 16px; }
-    .ic-18 { width: 18px; height: 18px; }
-
-    /* App Container */
-    .app-shell {
-      width: 100%;
-      max-width: 880px;
-      margin: 0 auto;
-      padding: var(--sp-3);
-      display: flex;
-      flex-direction: column;
-      gap: var(--sp-3);
-    }
-
-    /* Inline Surface Mode: flush, zero studio chrome, ~130-260px for 2-5 files */
-    .app-shell[data-surface="inline"] {
-      max-width: 100%;
-      padding: var(--sp-1);
-      gap: 0;
-    }
-
-    .app-shell[data-surface="inline"] .studio-only {
-      display: none !important;
-    }
-
-    .app-shell[data-surface="studio"] .inline-only {
-      display: none !important;
-    }
-
-    /* === INLINE CONTEXTUAL CARD (present_files) === */
-    .inline-card {
-      background: var(--bg-secondary);
-      border: 1px solid var(--hairline);
-      border-radius: var(--r-lg);
-      overflow: visible;
-    }
-
-    .inline-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--sp-2);
-      min-height: 34px;
-      padding: 4px 8px 4px 10px;
-      border-bottom: 1px solid var(--hairline);
-    }
-
-    .inline-head-left {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      min-width: 0;
-    }
-
-    .inline-head-ic {
-      color: var(--text-secondary);
-      display: inline-flex;
-      align-items: center;
-      flex-shrink: 0;
-    }
-
-    .inline-title {
-      font-size: 12.5px;
-      font-weight: 600;
-      line-height: 1.3;
-      letter-spacing: -0.01em;
-      color: var(--text-primary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .count-pill {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 18px;
-      height: 17px;
-      padding: 0 5px;
-      border-radius: var(--r-pill);
-      font-size: 10.5px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      background: var(--surface-subtle);
-      color: var(--text-secondary);
-      flex-shrink: 0;
-    }
-
-    .inline-scroll {
-      max-height: 540px;
-      overflow-y: auto;
-      overflow-x: visible;
-    }
-
-    /* === STUDIO HEADER & 3-TAB BAR === */
-    .topbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--sp-2);
-      min-height: 30px;
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: var(--sp-2);
-      min-width: 0;
-    }
-
-    .brand-mark {
-      width: 22px;
-      height: 22px;
-      border-radius: var(--r-sm);
-      background: var(--accent-subtle);
-      border: 1px solid var(--hairline);
-      color: var(--accent);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-
-    .brand-title {
-      font-size: 13px;
-      font-weight: 600;
-      line-height: 1.3;
-      letter-spacing: -0.01em;
-      color: var(--text-primary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .topbar-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-shrink: 0;
-    }
-
-    .mode-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      height: 22px;
-      padding: 0 8px;
-      border-radius: var(--r-pill);
-      font-size: 11px;
-      font-weight: 550;
-      border: 1px solid var(--hairline);
-      background: var(--bg-secondary);
-      color: var(--text-secondary);
-      white-space: nowrap;
-    }
-
-    .mode-pill[data-tone="balanced"] {
-      background: var(--success-bg);
-      border-color: var(--success-border);
-      color: var(--success-text);
-    }
-
-    .mode-pill[data-tone="strict"] {
-      background: var(--info-bg);
-      border-color: var(--info-border);
-      color: var(--info-text);
-    }
-
-    .mode-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: currentColor;
-      flex-shrink: 0;
-    }
-
-    .tabs {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 2px;
-      padding: 2px;
-      height: 32px;
-      border-radius: var(--r-md);
-      background: var(--bg-secondary);
-      border: 1px solid var(--hairline);
-    }
-
-    .tab-btn {
-      appearance: none;
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--text-secondary);
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 550;
-      height: 26px;
-      padding: 0 6px;
-      border-radius: var(--r-sm);
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      transition: background-color var(--dur-fast) var(--ease-ui), color var(--dur-fast) var(--ease-ui), border-color var(--dur-fast) var(--ease-ui);
-      white-space: nowrap;
-      overflow: hidden;
-      min-width: 0;
-    }
-
-    .tab-btn span {
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .tab-btn:hover {
-      color: var(--text-primary);
-      background: var(--surface-hover);
-    }
-
-    .tab-btn.active {
-      background: var(--bg-primary);
-      color: var(--text-primary);
-      border-color: var(--hairline);
-    }
-
-    .health-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--success-text);
-      flex-shrink: 0;
-    }
-
-    .health-dot[data-level="warn"] { background: var(--warning-text); }
-    .health-dot[data-level="danger"] { background: var(--danger-text); }
-
-    /* Accessible Focus Ring */
-    .tab-btn:focus-visible,
-    .btn:focus-visible,
-    .icon-btn:focus-visible,
-    .chip-btn:focus-visible,
-    .seg-btn:focus-visible,
-    .switch input:focus-visible + .switch-track,
-    .text-input:focus-visible {
-      outline: none;
-      box-shadow: 0 0 0 2px var(--bg-primary), 0 0 0 3.5px var(--accent);
-    }
-
-    /* === BUTTONS === */
-    .btn {
-      appearance: none;
-      border: 1px solid var(--hairline-strong);
-      background: var(--bg-primary);
-      color: var(--text-primary);
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 550;
-      height: 28px;
-      padding: 0 10px;
-      border-radius: var(--r-sm);
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      transition: background-color var(--dur-fast) var(--ease-ui), border-color var(--dur-fast) var(--ease-ui), color var(--dur-fast) var(--ease-ui);
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    .btn:hover:not(:disabled) {
-      background: var(--surface-hover);
-    }
-
-    .btn:active:not(:disabled) {
-      background: var(--surface-active);
-    }
-
-    .btn:disabled {
-      opacity: 0.48;
-      cursor: not-allowed;
-    }
-
-    .btn-xs {
-      height: 24px;
-      padding: 0 7px;
-      font-size: 11px;
-      gap: 4px;
-    }
-
-    .btn-ghost {
-      background: transparent;
-      border-color: transparent;
-      color: var(--text-secondary);
-    }
-
-    .btn-ghost:hover:not(:disabled) {
-      background: var(--surface-hover);
-      color: var(--text-primary);
-    }
-
-    .btn-primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #ffffff;
-    }
-
-    .btn-primary:hover:not(:disabled) {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
-    }
-
-    .btn-danger-solid {
-      background: var(--fb-danger-solid);
-      border-color: var(--fb-danger-solid);
-      color: #ffffff;
-    }
-
-    .btn-danger-solid:hover:not(:disabled) {
-      filter: brightness(1.08);
-      background: var(--fb-danger-solid);
-    }
-
-    .btn-done {
-      background: var(--success-bg) !important;
-      border-color: var(--success-border) !important;
-      color: var(--success-text) !important;
-    }
-
-    /* === CRISP 26x26 LUCIDE ICON BUTTONS + EDGE-SAFE CSS TOOLTIPS === */
-    .icon-btn {
-      position: relative;
-      appearance: none;
-      width: 26px;
-      height: 26px;
-      padding: 0;
-      border-radius: var(--r-sm);
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--text-secondary);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      flex-shrink: 0;
-      transition: background-color var(--dur-fast) var(--ease-ui),
-                  color var(--dur-fast) var(--ease-ui),
-                  border-color var(--dur-fast) var(--ease-ui),
-                  opacity var(--dur-fast) var(--ease-ui);
-    }
-
-    .file-row .icon-btn {
-      opacity: 0.80;
-    }
-
-    .file-row:hover .icon-btn,
-    .file-row:focus-within .icon-btn,
-    .icon-btn.is-done,
-    .icon-btn.is-pinned {
-      opacity: 1;
-    }
-
-    .icon-btn:hover:not(:disabled) {
-      background: var(--surface-hover);
-      border-color: var(--hairline);
-      color: var(--text-primary);
-    }
-
-    .icon-btn:active:not(:disabled) {
-      background: var(--surface-active);
-    }
-
-    .icon-btn:disabled {
-      opacity: 0.42;
-      cursor: not-allowed;
-    }
-
-    .icon-btn.is-done {
-      color: var(--success-text);
-      background: var(--success-bg);
-      border-color: var(--success-border);
-    }
-
-    .icon-btn.is-warn {
-      color: var(--warning-text);
-    }
-
-    .icon-btn.is-warn:hover:not(:disabled) {
-      color: var(--warning-text);
-      background: var(--warning-bg);
-      border-color: var(--warning-border);
-    }
-
-    .icon-btn.is-danger:hover:not(:disabled) {
-      color: var(--danger-text);
-      background: var(--danger-bg);
-      border-color: var(--danger-border);
-    }
-
-    .icon-btn.is-pinned {
-      color: var(--accent);
-      background: var(--accent-subtle);
-    }
-
-    /* Zero-JS CSS tooltip (display:none when idle guarantees 0px scrollWidth overflow) */
-    .icon-btn[data-tip]::after {
-      content: attr(data-tip);
-      display: none;
-      visibility: hidden;
-      position: absolute;
-      bottom: calc(100% + 5px);
-      left: 50%;
-      transform: translateX(-50%) translateY(2px);
-      padding: 3px 7px;
-      border-radius: var(--r-xs);
-      background: var(--fb-tooltip-bg);
-      color: var(--fb-tooltip-text);
-      font-family: var(--font-ui);
-      font-size: 10.5px;
-      font-weight: 500;
-      line-height: 1.2;
-      white-space: nowrap;
-      pointer-events: none;
-      opacity: 0;
-      z-index: 60;
-      transition: opacity 90ms ease, transform 90ms ease;
-      box-shadow: var(--fb-shadow-sm);
-    }
-
-    .icon-btn.tip-end[data-tip]::after,
-    .file-actions .icon-btn:nth-last-child(-n+2)[data-tip]::after {
-      left: auto;
-      right: 0;
-      transform: translateY(2px);
-    }
-
-    .icon-btn.tip-below[data-tip]::after {
-      top: calc(100% + 5px);
-      bottom: auto;
-      transform: translateX(-50%) translateY(-2px);
-    }
-
-    .icon-btn.tip-below.tip-end[data-tip]::after,
-    .file-actions .icon-btn.tip-below:nth-last-child(-n+2)[data-tip]::after {
-      top: calc(100% + 5px);
-      bottom: auto;
-      left: auto;
-      right: 0;
-      transform: translateY(-2px);
-    }
-
-    .icon-btn:hover[data-tip]::after,
-    .icon-btn:focus-visible[data-tip]::after {
-      display: block;
-      visibility: visible;
-      opacity: 1;
-      transform: translateX(-50%) translateY(0);
-    }
-
-    .icon-btn.tip-end:hover[data-tip]::after,
-    .icon-btn.tip-end:focus-visible[data-tip]::after,
-    .file-actions .icon-btn:nth-last-child(-n+2):hover[data-tip]::after,
-    .file-actions .icon-btn:nth-last-child(-n+2):focus-visible[data-tip]::after {
-      display: block;
-      visibility: visible;
-      opacity: 1;
-      transform: translateY(0);
-    }
-
-    /* === PANELS & SURFACES === */
-    .panel {
-      display: none;
-      flex-direction: column;
-      gap: var(--sp-3);
-    }
-
-    .panel.active {
-      display: flex;
-    }
-
-    .surface {
-      background: var(--bg-secondary);
-      border: 1px solid var(--hairline);
-      border-radius: var(--r-lg);
-      overflow: hidden;
-    }
-
-    .surface-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--sp-2);
-      min-height: 34px;
-      padding: 6px 12px;
-      border-bottom: 1px solid var(--hairline);
-    }
-
-    .surface-title {
-      font-size: 12.5px;
-      font-weight: 600;
-      line-height: 1.3;
-      letter-spacing: -0.01em;
-      color: var(--text-primary);
-      margin: 0;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .surface-pad {
-      padding: var(--sp-3);
-      display: flex;
-      flex-direction: column;
-      gap: var(--sp-2);
-    }
-
-    .group-subhead {
-      padding: 5px 12px;
-      font-size: 10.5px;
-      font-weight: 550;
-      letter-spacing: 0.03em;
-      text-transform: uppercase;
-      color: var(--text-tertiary);
-      background: var(--bg-secondary);
-      border-bottom: 1px solid var(--hairline);
-    }
-
-    .group-subhead:not(:first-child) {
-      border-top: 1px solid var(--hairline);
-    }
-
-    /* === 3-WAY GOLDEN MEAN SEGMENTED CONTROL === */
-    .segmented {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 2px;
-      padding: 2px;
-      height: 32px;
-      border-radius: var(--r-md);
-      background: var(--bg-tertiary);
-      border: 1px solid var(--hairline);
-    }
-
-    .seg-btn {
-      appearance: none;
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--text-secondary);
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 550;
-      height: 26px;
-      padding: 0 6px;
-      border-radius: var(--r-sm);
-      cursor: pointer;
-      transition: all var(--dur-fast) var(--ease-ui);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .seg-btn:hover:not(:disabled) {
-      color: var(--text-primary);
-    }
-
-    .seg-btn.active {
-      background: var(--bg-primary);
-      color: var(--text-primary);
-      border-color: var(--hairline);
-      box-shadow: var(--fb-shadow-sm);
-    }
-
-    .seg-btn.active[data-mode="balanced"] {
-      color: var(--success-text);
-      border-color: var(--success-border);
-    }
-
-    .seg-btn.active[data-mode="strict"] {
-      color: var(--info-text);
-      border-color: var(--info-border);
-    }
-
-    .mode-caption {
-      font-size: 11.5px;
-      line-height: 1.4;
-      color: var(--text-secondary);
-      margin: 0;
-    }
-
-    /* === COMPACT GROUPED TOGGLE ROWS (min-height 44px, Linear 32x18 switch) === */
-    .toggle-list {
-      display: flex;
-      flex-direction: column;
-    }
-
-    .toggle-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--sp-3);
-      min-height: 44px;
-      padding: 6px 12px;
-      background: var(--bg-primary);
-      border-bottom: 1px solid var(--hairline);
-      transition: background-color var(--dur-fast) var(--ease-ui);
-    }
-
-    .toggle-row:last-child {
-      border-bottom: none;
-    }
-
-    .toggle-row:hover {
-      background: var(--bg-secondary);
-    }
-
-    .toggle-meta {
-      display: flex;
-      flex-direction: column;
-      gap: 1px;
-      min-width: 0;
-    }
-
-    .toggle-label {
-      font-size: 12.5px;
-      font-weight: 500;
-      line-height: 1.3;
-      color: var(--text-primary);
-      cursor: pointer;
-    }
-
-    .toggle-help {
-      font-size: 11.5px;
-      line-height: 1.3;
-      color: var(--text-secondary);
-    }
-
-    .switch {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      flex-shrink: 0;
-      cursor: pointer;
-    }
-
-    .switch input {
-      position: absolute;
-      opacity: 0;
-      width: 0;
-      height: 0;
-    }
-
-    .switch-track {
-      width: 32px;
-      height: 18px;
-      border-radius: var(--r-pill);
-      background: var(--bg-tertiary);
-      border: 1px solid var(--hairline-strong);
-      position: relative;
-      transition: background-color var(--dur-base) var(--ease-ui), border-color var(--dur-base) var(--ease-ui);
-    }
-
-    .switch-track::after {
-      content: "";
-      position: absolute;
-      top: 1px;
-      left: 1px;
-      width: 14px;
-      height: 14px;
-      border-radius: 50%;
-      background: var(--bg-primary);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
-      transition: transform var(--dur-base) var(--ease-ui);
-    }
-
-    .switch input:checked + .switch-track {
-      background: var(--accent);
-      border-color: var(--accent);
-    }
-
-    .switch input:checked + .switch-track::after {
-      transform: translateX(14px);
-      background: #ffffff;
-    }
-
-    .switch input:disabled + .switch-track {
-      opacity: 0.48;
-      cursor: wait;
-    }
-
-    /* === 4-PILL TELEMETRY STRIP === */
-    .telemetry-strip {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      background: var(--bg-primary);
-    }
-
-    .tele-cell {
-      padding: 9px 10px;
-      border-right: 1px solid var(--hairline);
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      min-width: 0;
-    }
-
-    .tele-cell:last-child {
-      border-right: none;
-    }
-
-    .tele-val {
-      font-size: 16px;
-      font-weight: 600;
-      line-height: 1.2;
-      font-variant-numeric: tabular-nums;
-      color: var(--text-primary);
-    }
-
-    .tele-val[data-tone="info"] { color: var(--info-text); }
-    .tele-val[data-tone="danger"] { color: var(--danger-text); }
-    .tele-val[data-tone="warn"] { color: var(--warning-text); }
-    .tele-val[data-tone="success"] { color: var(--success-text); }
-
-    .tele-label {
-      font-size: 10.5px;
-      font-weight: 550;
-      line-height: 1.2;
-      color: var(--text-tertiary);
-      text-transform: uppercase;
-      letter-spacing: 0.02em;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .tele-foot {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--sp-2);
-      flex-wrap: wrap;
-      padding: 6px 12px;
-      border-top: 1px solid var(--hairline);
-      background: var(--bg-secondary);
-      font-size: 11px;
-      color: var(--text-tertiary);
-      font-variant-numeric: tabular-nums;
-    }
-
-    /* === PORTABLE PRESET EXPORT BAR === */
-    .preset-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--sp-3);
-      flex-wrap: wrap;
-      padding: 10px 12px;
-      background: var(--bg-secondary);
-      border: 1px solid var(--hairline);
-      border-radius: var(--r-lg);
-    }
-
-    .preset-copy {
-      display: flex;
-      flex-direction: column;
-      gap: 1px;
-      min-width: 0;
-    }
-
-    .preset-title {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--text-primary);
-    }
-
-    .preset-sub {
-      font-size: 11px;
-      color: var(--text-secondary);
-    }
-
-    /* === STUDIO FILE DECK TOOLBAR === */
-    .deck-toolbar {
-      display: flex;
-      flex-direction: column;
-      gap: var(--sp-2);
-    }
-
-    .toolbar-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .search-wrap {
-      position: relative;
-      flex: 1 1 auto;
-      min-width: 0;
-      display: flex;
-      align-items: center;
-    }
-
-    .search-ic {
-      position: absolute;
-      left: 8px;
-      color: var(--text-tertiary);
-      pointer-events: none;
-    }
-
-    .text-input {
-      width: 100%;
-      min-width: 0;
-      height: 30px;
-      background: var(--bg-primary);
-      border: 1px solid var(--hairline-strong);
-      color: var(--text-primary);
-      font-family: inherit;
-      font-size: 12px;
-      padding: 0 9px;
-      border-radius: var(--r-sm);
-    }
-
-    .search-wrap .text-input {
-      padding-left: 28px;
-    }
-
-    .text-input.mono {
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-    }
-
-    .text-input::placeholder {
-      color: var(--text-tertiary);
-    }
-
-    .add-drawer {
-      display: flex;
-      gap: 6px;
-      align-items: center;
-      padding: var(--sp-2);
-      background: var(--bg-secondary);
-      border: 1px solid var(--hairline);
-      border-radius: var(--r-md);
-    }
-
-    .chips {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      overflow-x: auto;
-      scrollbar-width: none;
-      padding-bottom: 1px;
-    }
-
-    .chips::-webkit-scrollbar {
-      display: none;
-    }
-
-    .chip-btn {
-      appearance: none;
-      border: 1px solid var(--hairline);
-      background: var(--bg-secondary);
-      color: var(--text-secondary);
-      font-family: inherit;
-      font-size: 11px;
-      font-weight: 550;
-      height: 24px;
-      padding: 0 9px;
-      border-radius: var(--r-pill);
-      cursor: pointer;
-      white-space: nowrap;
-      flex-shrink: 0;
-      transition: all var(--dur-fast) var(--ease-ui);
-    }
-
-    .chip-btn:hover {
-      color: var(--text-primary);
-      background: var(--surface-hover);
-    }
-
-    .chip-btn.active {
-      background: var(--accent-subtle);
-      border-color: var(--accent);
-      color: var(--accent);
-    }
-
-    .focus-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--sp-2);
-      padding: 6px 10px;
-      border-radius: var(--r-md);
-      background: var(--info-bg);
-      border: 1px solid var(--info-border);
-      color: var(--info-text);
-      font-size: 11.5px;
-    }
-
-    /* === ULTRA-COMPACT ~42px SINGLE-ROW FILE ITEMS === */
-    .file-rows-box {
-      background: var(--bg-primary);
-      border: 1px solid var(--hairline);
-      border-radius: var(--r-md);
-      overflow: visible;
-    }
-
-    .inline-card .file-rows-box {
-      border: none;
-      border-radius: 0 0 var(--r-lg) var(--r-lg);
-    }
-
-    .file-group-head {
-      padding: 4px 10px;
-      min-height: 22px;
-      display: flex;
-      align-items: center;
-      font-size: 10.5px;
-      font-weight: 550;
-      letter-spacing: 0.03em;
-      text-transform: uppercase;
-      color: var(--text-tertiary);
-      background: var(--bg-secondary);
-      border-bottom: 1px solid var(--hairline);
-    }
-
-    .file-row {
-      display: flex;
-      align-items: center;
-      gap: var(--sp-2);
-      min-height: 42px;
-      padding: 5px 10px;
-      border-bottom: 1px solid var(--hairline);
-      background: var(--bg-primary);
-      transition: background-color var(--dur-fast) var(--ease-ui);
-      position: relative;
-    }
-
-    .file-row:last-child {
-      border-bottom: none;
-      border-radius: 0 0 var(--r-md) var(--r-md);
-    }
-
-    .file-row:hover {
-      background: var(--surface-hover);
-    }
-
-    .file-row.focused,
-    .file-row.pinned {
-      box-shadow: inset 2px 0 0 var(--accent);
-    }
-
-    .file-icon {
-      width: 24px;
-      height: 24px;
-      border-radius: var(--r-sm);
-      background: var(--surface-subtle);
-      color: var(--text-secondary);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-
-    .file-icon.is-exec {
-      background: var(--warning-bg);
-      color: var(--warning-text);
-    }
-
-    .file-main {
-      flex: 1 1 0;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 1px;
-    }
-
-    .file-line1 {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-    }
-
-    .file-title {
-      font-size: 12.5px;
-      font-weight: 550;
-      line-height: 1.25;
-      color: var(--text-primary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
-    }
-
-    .file-name-tag {
-      font-family: var(--font-mono);
-      font-size: 10.5px;
-      line-height: 1.2;
-      color: var(--text-secondary);
-      background: var(--surface-subtle);
-      padding: 1px 5px;
-      border-radius: var(--r-xs);
-      white-space: nowrap;
-      flex-shrink: 0;
-      max-width: 145px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .exec-tag {
-      font-family: var(--font-mono);
-      font-size: 10px;
-      font-weight: 600;
-      line-height: 1.2;
-      color: var(--warning-text);
-      background: var(--warning-bg);
-      border: 1px solid var(--warning-border);
-      padding: 0 4px;
-      border-radius: var(--r-xs);
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    .file-line2 {
-      font-size: 11px;
-      line-height: 1.25;
-      color: var(--text-tertiary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
-    }
-
-    .file-line2 .file-role {
-      color: var(--text-secondary);
-    }
-
-    .file-line2 .file-path-mono {
-      font-family: var(--font-mono);
-      font-size: 10.5px;
-      color: var(--text-tertiary);
-      user-select: all;
-    }
-
-    .file-path-expanded {
-      margin-top: 3px;
-      font-family: var(--font-mono);
-      font-size: 10.5px;
-      color: var(--text-secondary);
-      background: var(--bg-secondary);
-      border: 1px solid var(--hairline);
-      border-radius: var(--r-xs);
-      padding: 2px 6px;
-      overflow-wrap: anywhere;
-      user-select: all;
-    }
-
-    .file-actions {
-      display: flex;
-      align-items: center;
-      gap: 2px;
-      flex-shrink: 0;
-    }
-
-    /* Empty State */
-    .empty-state {
-      text-align: center;
-      padding: 20px 14px;
-      color: var(--text-secondary);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 4px;
-      font-size: 12px;
-    }
-
-    .empty-sub {
-      font-size: 11.5px;
-      color: var(--text-tertiary);
-      max-width: 340px;
-    }
-
-    /* === HEALTH / AUDIT TAB === */
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      height: 20px;
-      padding: 0 7px;
-      border-radius: var(--r-pill);
-      font-size: 10.5px;
-      font-weight: 550;
-      background: var(--surface-subtle);
-      color: var(--text-secondary);
-      border: 1px solid var(--hairline);
-      white-space: nowrap;
-    }
-
-    .badge-info { background: var(--info-bg); color: var(--info-text); border-color: var(--info-border); }
-    .badge-success { background: var(--success-bg); color: var(--success-text); border-color: var(--success-border); }
-    .badge-warn { background: var(--warning-bg); color: var(--warning-text); border-color: var(--warning-border); }
-    .badge-danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }
-
-    .budget-row {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: var(--sp-2);
-      flex-wrap: wrap;
-    }
-
-    .budget-num {
-      font-size: 13.5px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      color: var(--text-primary);
-    }
-
-    .budget-num span {
-      font-size: 11.5px;
-      font-weight: 450;
-      color: var(--text-secondary);
-    }
-
-    .progress-track {
-      width: 100%;
-      height: 6px;
-      border-radius: var(--r-pill);
-      background: var(--bg-tertiary);
-      overflow: hidden;
-    }
-
-    .progress-fill {
-      height: 100%;
-      border-radius: var(--r-pill);
-      background: var(--accent);
-      transition: width var(--dur-base) var(--ease-ui);
-    }
-
-    .progress-fill[data-level="warn"] { background: var(--warning-text); }
-    .progress-fill[data-level="danger"] { background: var(--fb-danger-solid); }
-
-    .audit-kpi-row {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      background: var(--bg-primary);
-      border-bottom: 1px solid var(--hairline);
-    }
-
-    .audit-kpi {
-      padding: 8px 10px;
-      border-right: 1px solid var(--hairline);
-      display: flex;
-      flex-direction: column;
-      gap: 1px;
-    }
-
-    .audit-kpi:last-child { border-right: none; }
-
-    .audit-list {
-      display: flex;
-      flex-direction: column;
-    }
-
-    .audit-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--sp-2);
-      padding: 7px 12px;
-      background: var(--bg-primary);
-      border-bottom: 1px solid var(--hairline);
-      min-width: 0;
-    }
-
-    .audit-row:last-child { border-bottom: none; }
-
-    .audit-left {
-      display: flex;
-      flex-direction: column;
-      gap: 1px;
-      min-width: 0;
-    }
-
-    .audit-primary {
-      font-size: 12px;
-      font-weight: 550;
-      color: var(--text-primary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .audit-mono {
-      font-family: var(--font-mono);
-      font-size: 10.5px;
-      color: var(--text-tertiary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .audit-right {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--text-secondary);
-      white-space: nowrap;
-      flex-shrink: 0;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .caps-group {
-      display: flex;
-      gap: 4px;
-      flex-wrap: wrap;
-      flex-shrink: 0;
-    }
-
-    .rec-row {
-      padding: 9px 12px;
-      background: var(--bg-primary);
-      border-bottom: 1px solid var(--hairline);
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-
-    .rec-row:last-child { border-bottom: none; }
-
-    .rec-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--sp-2);
-    }
-
-    .rec-title-wrap {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      min-width: 0;
-    }
-
-    .prio-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      flex-shrink: 0;
-      background: var(--info-text);
-    }
-
-    .prio-dot[data-priority="high"] { background: var(--fb-danger-solid); }
-    .prio-dot[data-priority="medium"] { background: var(--warning-text); }
-
-    .rec-title {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--text-primary);
-    }
-
-    .rec-detail {
-      font-size: 11.5px;
-      color: var(--text-secondary);
-      margin: 0;
-      line-height: 1.4;
-      padding-left: 13px;
-    }
-
-    /* Loading Banner */
-    .loading-strip {
-      display: flex;
-      align-items: center;
-      gap: var(--sp-2);
-      padding: 6px 10px;
-      border-radius: var(--r-md);
-      background: var(--bg-secondary);
-      border: 1px solid var(--hairline);
-      color: var(--text-secondary);
-      font-size: 11.5px;
-    }
-
-    .spinner {
-      width: 13px;
-      height: 13px;
-      border: 1.75px solid var(--hairline-strong);
-      border-top-color: var(--accent);
-      border-radius: 50%;
-      animation: spin 0.7s linear infinite;
-      flex-shrink: 0;
-    }
-
-    @keyframes spin { to { transform: rotate(360deg); } }
-
-    /* === SAFE EXECUTION CONFIRMATION MODAL === */
-    .modal-backdrop {
-      position: fixed;
-      inset: 0;
-      background: var(--fb-scrim);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: var(--sp-3);
-      z-index: 1000;
-    }
-
-    .modal-backdrop.open {
-      display: flex;
-    }
-
-    .modal-dialog {
-      width: calc(100% - 24px);
-      max-width: 380px;
-      background: var(--bg-primary);
-      border: 1px solid var(--hairline-strong);
-      border-radius: var(--r-lg);
-      box-shadow: var(--fb-modal-shadow);
-      padding: var(--sp-4);
-      display: flex;
-      flex-direction: column;
-      gap: var(--sp-3);
-    }
-
-    .modal-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--sp-2);
-    }
-
-    .modal-head-left {
-      display: flex;
-      align-items: center;
-      gap: var(--sp-2);
-      min-width: 0;
-    }
-
-    .modal-warn-badge {
-      width: 28px;
-      height: 28px;
-      border-radius: var(--r-sm);
-      background: var(--warning-bg);
-      border: 1px solid var(--warning-border);
-      color: var(--warning-text);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-
-    .modal-title {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--text-primary);
-      margin: 0;
-      line-height: 1.3;
-    }
-
-    .modal-text {
-      font-size: 12px;
-      color: var(--text-secondary);
-      margin: 0;
-      line-height: 1.45;
-    }
-
-    .modal-path {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--text-primary);
-      background: var(--bg-secondary);
-      border: 1px solid var(--hairline);
-      border-radius: var(--r-sm);
-      padding: 7px 9px;
-      overflow-wrap: anywhere;
-      user-select: all;
-    }
-
-    .modal-actions {
-      display: flex;
-      justify-content: flex-end;
-      gap: var(--sp-2);
-      flex-wrap: wrap;
-    }
-
-    /* Subtle Toast Region */
-    .toast-region {
-      position: fixed;
-      right: 10px;
-      bottom: 10px;
-      z-index: 1100;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      max-width: min(320px, calc(100vw - 20px));
-      pointer-events: none;
-    }
-
-    .toast {
-      pointer-events: auto;
-      padding: 6px 10px;
-      border-radius: var(--r-md);
-      font-size: 11.5px;
-      font-weight: 500;
-      box-shadow: var(--fb-modal-shadow);
-      border: 1px solid var(--hairline-strong);
-      background: var(--bg-secondary);
-      color: var(--text-primary);
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      animation: toastIn 130ms var(--ease-ui);
-    }
-
-    .toast[data-tone="success"] { background: var(--success-bg); border-color: var(--success-border); color: var(--success-text); }
-    .toast[data-tone="warning"] { background: var(--warning-bg); border-color: var(--warning-border); color: var(--warning-text); }
-    .toast[data-tone="danger"] { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
-    .toast[data-tone="info"] { background: var(--info-bg); border-color: var(--info-border); color: var(--info-text); }
-
-    @keyframes toastIn {
-      from { opacity: 0; transform: translateY(4px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    .hidden {
-      display: none !important;
-    }
-
-    /* === RESPONSIVE BREAKPOINTS (360px / 620px / 1040px) === */
-    @media (min-width: 860px) {
-      .app-shell[data-surface="studio"] {
-        padding: var(--sp-4);
-      }
-    }
-
-    @media (max-width: 479px) {
-      .file-row .act-secondary,
-      .file-row .file-path-sep,
-      .file-row .file-path-suffix {
-        display: none;
-      }
-      .telemetry-strip {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-      .tele-cell:nth-child(2) {
-        border-right: none;
-      }
-      .tele-cell:nth-child(1),
-      .tele-cell:nth-child(2) {
-        border-bottom: 1px solid var(--hairline);
-      }
-    }
-
-    @media (max-width: 419px) {
-      .app-shell[data-surface="studio"] {
-        padding: var(--sp-2);
-        gap: var(--sp-2);
-      }
-      .seg-rec {
-        display: none;
-      }
-      .file-name-tag,
-      .exec-tag {
-        display: none;
-      }
-      .chips {
-        gap: 3px;
-      }
-      .chip-btn {
-        padding: 0 6.5px;
-        font-size: 10.5px;
-      }
-      .file-row {
-        padding: 5px 8px;
-        gap: 6px;
-      }
-      .file-row .act-narrow-hide {
-        display: none;
-      }
-      .icon-btn {
-        width: 24px;
-        height: 24px;
-      }
-      .preset-bar {
-        padding: 9px 10px;
-      }
-      .preset-bar .btn {
-        width: 100%;
-      }
-      .tab-btn {
-        font-size: 11.5px;
-        padding: 0 4px;
-        gap: 4px;
-      }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after {
-        transition-duration: 0.01ms !important;
-        animation-duration: 0.01ms !important;
-      }
-    }
-  </style>
+  <!-- INLINE_TOKENS_CSS -->
+  <!-- INLINE_STYLES_CSS -->
 </head>
 <body>
-  <!-- Official Lucide 24x24 Inline SVG Sprite (30 icons, zero external URLs, zero emojis) -->
-  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <defs>
-      <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
-      </symbol>
-      <symbol id="i-folder-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>
-      </symbol>
-      <symbol id="i-file-text" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>
-      </symbol>
-      <symbol id="i-file-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 12.5 8 15l2 2.5"/><path d="m14 12.5 2 2.5-2 2.5"/>
-      </symbol>
-      <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/>
-      </symbol>
-      <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 19h8"/><path d="m4 17 6-6-6-6"/>
-      </symbol>
-      <symbol id="i-image" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
-      </symbol>
-      <symbol id="i-film" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/>
-      </symbol>
-      <symbol id="i-archive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>
-      </symbol>
-      <symbol id="i-external-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-      </symbol>
-      <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
-      </symbol>
-      <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M20 6 9 17l-5-5"/>
-      </symbol>
-      <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>
-      </symbol>
-      <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
-      </symbol>
-      <symbol id="i-trash-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-      </symbol>
-      <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/>
-      </symbol>
-      <symbol id="i-shield-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>
-      </symbol>
-      <symbol id="i-activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>
-      </symbol>
-      <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>
-      </symbol>
-      <symbol id="i-chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="m9 18 6-6-6-6"/>
-      </symbol>
-      <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>
-      </symbol>
-      <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
-      </symbol>
-      <symbol id="i-alert-triangle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>
-      </symbol>
-      <symbol id="i-edit-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M13 21h8"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>
-      </symbol>
-      <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>
-      </symbol>
-      <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M5 12h14"/><path d="M12 5v14"/>
-      </symbol>
-      <symbol id="i-refresh-cw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>
-      </symbol>
-      <symbol id="i-panel-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>
-      </symbol>
-      <symbol id="i-rotate-ccw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>
-      </symbol>
-      <symbol id="i-scale" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 3v18"/><path d="m19 8 3 8a5 5 0 0 1-6 0zV7"/><path d="M3 7h1a17 17 0 0 0 8-2 17 17 0 0 0 8 2h1"/><path d="m5 8 3 8a5 5 0 0 1-6 0zV7"/><path d="M7 21h10"/>
-      </symbol>
-    </defs>
-  </svg>
+  <!-- INLINE_SVG_SPRITE -->
 
   <div class="app-shell" id="appRoot" data-surface="studio">
-    <!-- INLINE SURFACE: Ultra-Compact Contextual File Card (present_files) -->
+    <!-- EMBED SURFACE: Frameless Single-File Attachment Card (zero studio header bar) -->
+    <section class="embed-surface embed-only" id="embedSurface" aria-label="Карточка файла">
+      <div class="embed-slot" id="embedFileSlot"></div>
+    </section>
+
+    <!-- INLINE SURFACE: Compact Multi-File Contextual Card (present_files 2+ items) -->
     <section class="inline-card inline-only" id="inlineSurface" aria-label="Контекстная карточка файлов">
       <div class="inline-head">
         <div class="inline-head-left">
@@ -1847,15 +36,17 @@
       </div>
     </section>
 
-    <!-- STUDIO SURFACE: Header & 3-Tab Navigation -->
+    <!-- STUDIO SURFACE: Minimal Header, Update Banner & 3-Tab Navigation -->
     <header class="topbar studio-only">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg class="ic ic-14"><use href="#i-shield-check"/></svg>
+          <svg class="ic ic-16"><use href="#i-shield-check"/></svg>
         </div>
         <div class="brand-title">Harness Kit</div>
+        <span class="version-pill" id="versionBadge">v2.1.0</span>
       </div>
       <div class="topbar-actions">
+        <span class="sync-label" id="lastSyncLabel"></span>
         <span class="mode-pill" id="modeBadge" data-tone="balanced">
           <span class="mode-dot"></span>
           <span id="modeBadgeText">Баланс</span>
@@ -1866,18 +57,33 @@
       </div>
     </header>
 
+    <div class="update-banner studio-only hidden" id="updateBanner" role="status">
+      <div class="update-banner-left">
+        <span class="update-banner-ic" aria-hidden="true">
+          <svg class="ic ic-16"><use href="#i-arrow-up-circle"/></svg>
+        </span>
+        <span class="update-banner-text" id="updateBannerText">Доступно обновление Harness Kit</span>
+      </div>
+      <div class="update-banner-actions">
+        <button type="button" class="btn btn-xs btn-primary" id="btnApplyUpdateBanner">Обновить</button>
+        <button type="button" class="icon-btn tip-end tip-below" id="btnDismissUpdate" data-tip="Скрыть уведомление" aria-label="Скрыть уведомление">
+          <svg class="ic ic-14" aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </div>
+    </div>
+
     <nav class="tabs studio-only" role="tablist" aria-label="Разделы Harness Kit">
       <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="toggles" id="tabBtnToggles">
         <svg class="ic ic-14" aria-hidden="true"><use href="#i-sliders"/></svg>
         <span>Тумблеры</span>
       </button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="files" id="tabBtnFiles">
-        <svg class="ic ic-14" aria-hidden="true"><use href="#i-folder-open"/></svg>
+        <svg class="ic ic-14" aria-hidden="true"><use href="#i-tab-files"/></svg>
         <span>Файлы</span>
         <span class="count-pill" id="filesCountBadge">0</span>
       </button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="audit" id="tabBtnAudit" aria-label="Харнес AGY">
-        <svg class="ic ic-14" aria-hidden="true"><use href="#i-activity"/></svg>
+        <svg class="ic ic-14" aria-hidden="true"><use href="#i-tab-health"/></svg>
         <span>Харнес</span>
         <span class="health-dot" id="healthTabDot" data-level="ok"></span>
       </button>
@@ -1888,59 +94,157 @@
       <span id="loadingText">Синхронизация состояния...</span>
     </div>
 
-    <!-- TAB 1: TOGGLES -->
+    <!-- TAB 1: TOGGLES — Borderless Floating Section Headers + Serene Surfaces -->
     <section class="panel active studio-only" id="panelToggles" role="tabpanel" aria-labelledby="tabBtnToggles">
-      <div class="surface">
-        <div class="surface-head">
-          <h2 class="surface-title">
+      <!-- Priority 1: Tactile Calibration Mode Cards -->
+      <div class="section-group">
+        <div class="section-bar">
+          <h2 class="section-heading">
             <svg class="ic ic-14" aria-hidden="true"><use href="#i-scale"/></svg>
             <span>Калибровка суждений</span>
           </h2>
           <span class="badge" id="settingsUpdatedAt">Автосохранение</span>
         </div>
-        <div class="surface-pad">
-          <div class="segmented" role="radiogroup" aria-label="Режим калибровки">
-            <button type="button" class="seg-btn" data-mode="off" aria-pressed="false">Выкл</button>
-            <button type="button" class="seg-btn active" data-mode="balanced" aria-pressed="true">Баланс<span class="seg-rec"> (реком.)</span></button>
-            <button type="button" class="seg-btn" data-mode="strict" aria-pressed="false">Строгий</button>
+        <div class="surface">
+          <div class="surface-pad">
+            <div class="segmented" role="radiogroup" aria-label="Режим калибровки">
+              <button type="button" class="seg-btn" data-mode="off" aria-pressed="false">
+                <span class="seg-top">
+                  <svg class="ic ic-16 seg-ic" aria-hidden="true"><use href="#i-prohibit"/></svg>
+                  <span class="seg-name">Выкл</span>
+                </span>
+                <span class="seg-sub">Без хуков</span>
+              </button>
+              <button type="button" class="seg-btn active" data-mode="balanced" aria-pressed="true">
+                <span class="seg-top">
+                  <svg class="ic ic-16 seg-ic" aria-hidden="true"><use href="#i-scale"/></svg>
+                  <span class="seg-name">Баланс</span>
+                  <span class="seg-tag">Реком.</span>
+                </span>
+                <span class="seg-sub">Золотая середина</span>
+              </button>
+              <button type="button" class="seg-btn" data-mode="strict" aria-pressed="false">
+                <span class="seg-top">
+                  <svg class="ic ic-16 seg-ic" aria-hidden="true"><use href="#i-shield-check"/></svg>
+                  <span class="seg-name">Строгий</span>
+                </span>
+                <span class="seg-sub">Жёсткий гейт</span>
+              </button>
+            </div>
+            <p class="mode-caption" id="modeHint">
+              Золотая середина: проверяет факты до уступки и до возражения; не блокирует правки в дизайн-обсуждениях.
+            </p>
           </div>
-          <p class="mode-caption" id="modeHint">
-            Золотая середина: проверяет факты до уступки и до возражения; не блокирует правки в дизайн-обсуждениях.
-          </p>
         </div>
       </div>
 
-      <div class="surface">
-        <div class="toggle-list" id="toggleList"></div>
-      </div>
-
-      <div class="surface">
-        <div class="surface-head">
-          <h2 class="surface-title">
+      <!-- Priority 2: Live Telemetry + Collapsible Recent Events -->
+      <div class="section-group">
+        <div class="section-bar">
+          <h2 class="section-heading">
             <svg class="ic ic-14" aria-hidden="true"><use href="#i-activity"/></svg>
             <span>Телеметрия харнеса</span>
           </h2>
-          <button type="button" class="btn btn-xs btn-ghost" id="btnResetMetrics" title="Сбросить счётчики">
+          <button type="button" class="btn btn-xs btn-ghost" id="btnResetMetrics" title="Сбросить счётчики телеметрии">
             <svg class="ic ic-14" aria-hidden="true"><use href="#i-rotate-ccw"/></svg>
             <span>Сбросить</span>
           </button>
         </div>
-        <div class="telemetry-strip" id="metricsGrid"></div>
-        <div class="tele-foot">
-          <span id="metricsExtra">Правок остановлено: 0 · Футеров: 0</span>
-          <span id="metricsLastEvent">Событий пока не было</span>
+        <div class="surface">
+          <div class="telemetry-strip" id="metricsGrid"></div>
+          <div class="tele-foot">
+            <span id="metricsExtra">Предупреждения: 0 · Правок остановлено: 0 · Файлов: 0</span>
+            <span id="metricsLastEvent">Событий пока не было</span>
+          </div>
+          <button type="button" class="events-disclosure-btn" id="recentEventsToggle" aria-expanded="false" aria-controls="recentEventsWrap">
+            <span class="events-disclosure-left">
+              <svg class="ic ic-14" aria-hidden="true"><use href="#i-clock"/></svg>
+              <span>Журнал последних событий</span>
+            </span>
+            <svg class="ic ic-14 disclosure-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+          </button>
+          <div class="recent-events-wrap hidden" id="recentEventsWrap">
+            <div class="recent-events-list" id="recentEventsList"></div>
+          </div>
         </div>
       </div>
 
-      <div class="preset-bar">
-        <div class="preset-copy">
-          <div class="preset-title">Перенос настроек на другой ПК</div>
-          <div class="preset-sub" id="presetSubText">Записывает чистые тумблеры в defaults/settings.preset.json</div>
+      <!-- Priority 3: Core Toggles + Calm Collapsible Advanced Disclosure -->
+      <div class="section-group">
+        <div class="section-bar">
+          <h2 class="section-heading">
+            <svg class="ic ic-14" aria-hidden="true"><use href="#i-sliders-duo"/></svg>
+            <span>Основные параметры</span>
+          </h2>
         </div>
-        <button type="button" class="btn" id="btnExportPreset">
-          <svg class="ic ic-14" id="exportPresetIcon" aria-hidden="true"><use href="#i-download"/></svg>
-          <span id="exportPresetText">Сохранить пресет для переноса на другой ПК</span>
-        </button>
+        <div class="surface">
+          <div class="toggle-list" id="toggleListCore"></div>
+          <details class="advanced-details" id="toggleAdvancedDetails">
+            <summary class="advanced-summary">
+              <span class="advanced-summary-left">
+                <svg class="ic ic-14" aria-hidden="true"><use href="#i-sliders"/></svg>
+                <span>Дополнительные параметры</span>
+              </span>
+              <svg class="ic ic-14 disclosure-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </summary>
+            <div class="toggle-list" id="toggleListAdvanced"></div>
+          </details>
+        </div>
+      </div>
+
+      <!-- Priority 4: System Updates & Portable Preset -->
+      <div class="section-group">
+        <div class="section-bar">
+          <h2 class="section-heading">
+            <svg class="ic ic-14" aria-hidden="true"><use href="#i-sparkles"/></svg>
+            <span>Система и перенос</span>
+          </h2>
+        </div>
+        <div class="surface">
+          <div class="utility-list">
+            <div class="utility-row">
+              <span class="utility-ic-tile" data-tone="cobalt" aria-hidden="true">
+                <svg class="ic ic-16"><use href="#i-arrow-up-circle"/></svg>
+              </span>
+              <div class="utility-info">
+                <div class="utility-title-line">
+                  <span class="utility-title">Обновления</span>
+                  <span class="utility-ver" id="updateVersionText">v2.1.0</span>
+                  <span class="badge" id="updateStatusBadge">Не проверено</span>
+                </div>
+                <div class="utility-sub" id="updateSubText">GitHub Releases · фоновая проверка раз в 6 ч</div>
+              </div>
+              <div class="utility-actions">
+                <button type="button" class="btn btn-xs" id="btnCheckUpdate">
+                  <svg class="ic ic-14" aria-hidden="true"><use href="#i-refresh-cw"/></svg>
+                  <span>Проверить</span>
+                </button>
+                <button type="button" class="btn btn-xs btn-primary hidden" id="btnApplyUpdate">
+                  <svg class="ic ic-14" aria-hidden="true"><use href="#i-arrow-up-circle"/></svg>
+                  <span>Обновить</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="utility-row">
+              <span class="utility-ic-tile" data-tone="slate" aria-hidden="true">
+                <svg class="ic ic-16"><use href="#i-export-duo"/></svg>
+              </span>
+              <div class="utility-info">
+                <div class="utility-title-line">
+                  <span class="utility-title">Перенос настроек</span>
+                </div>
+                <div class="utility-sub" id="presetSubText">Сохраняет чистые тумблеры в defaults/settings.preset.json</div>
+              </div>
+              <div class="utility-actions">
+                <button type="button" class="btn btn-xs" id="btnExportPreset">
+                  <svg class="ic ic-14" id="exportPresetIcon" aria-hidden="true"><use href="#i-download"/></svg>
+                  <span id="exportPresetText">Сохранить пресет</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -1998,11 +302,12 @@
       <div class="file-rows-box" id="fileList"></div>
     </section>
 
-    <!-- TAB 3: AGY HARNESS HEALTH -->
+    <!-- TAB 3: AGY HARNESS HEALTH (Rules Budget -> Runtime & Clone -> Plugins/Hooks/MCP -> Recommendations) -->
     <section class="panel studio-only" id="panelAudit" role="tabpanel" aria-labelledby="tabBtnAudit">
-      <div class="surface">
-        <div class="surface-head">
-          <h2 class="surface-title">
+      <!-- Priority 1: Always-On Rules Budget -->
+      <div class="section-group">
+        <div class="section-bar">
+          <h2 class="section-heading">
             <svg class="ic ic-14" aria-hidden="true"><use href="#i-activity"/></svg>
             <span>Бюджет always-on правил</span>
           </h2>
@@ -2011,57 +316,78 @@
             <span>Обновить</span>
           </button>
         </div>
-        <div class="surface-pad">
-          <div class="budget-row">
-            <div class="budget-num" id="budgetNumbers">0 <span>/ 20 000 tok</span></div>
-            <span class="badge badge-success" id="budgetStatusBadge">Оптимально</span>
+        <div class="surface">
+          <div class="surface-pad">
+            <div class="budget-row">
+              <div class="budget-num" id="budgetNumbers">0 <span>/ 20 000 tok</span></div>
+              <span class="badge badge-success" id="budgetStatusBadge">Оптимально</span>
+            </div>
+            <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="budgetProgressTrack">
+              <div class="progress-fill" id="budgetProgressFill" style="width: 0%"></div>
+            </div>
           </div>
-          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="budgetProgressTrack">
-            <div class="progress-fill" id="budgetProgressFill" style="width: 0%"></div>
-          </div>
+          <div class="audit-list" id="rulesFilesList"></div>
         </div>
-        <div class="audit-list" id="rulesFilesList"></div>
       </div>
 
-      <div class="surface">
-        <div class="surface-head">
-          <h2 class="surface-title">
-            <svg class="ic ic-14" aria-hidden="true"><use href="#i-sliders"/></svg>
-            <span>Установленные плагины, хуки и MCP</span>
+      <!-- Priority 2: Runtime & Antigravity Clone Integration -->
+      <div class="section-group">
+        <div class="section-bar">
+          <h2 class="section-heading">
+            <svg class="ic ic-14" aria-hidden="true"><use href="#i-cpu"/></svg>
+            <span>Среда и Antigravity Clone</span>
           </h2>
         </div>
-        <div class="audit-kpi-row" id="healthKpiRow"></div>
-        <div class="audit-list" id="pluginsList"></div>
+        <div class="surface">
+          <div class="runtime-env-box" id="runtimeEnvBox"></div>
+        </div>
       </div>
 
-      <div class="surface">
-        <div class="surface-head">
-          <h2 class="surface-title">
+      <!-- Priority 3: Installed Plugins, Hooks & MCP -->
+      <div class="section-group">
+        <div class="section-bar">
+          <h2 class="section-heading">
+            <svg class="ic ic-14" aria-hidden="true"><use href="#i-sliders-duo"/></svg>
+            <span>Плагины, хуки и MCP</span>
+          </h2>
+        </div>
+        <div class="surface">
+          <div class="audit-kpi-row" id="healthKpiRow"></div>
+          <div class="audit-list" id="pluginsList"></div>
+        </div>
+      </div>
+
+      <!-- Priority 4: Prioritized Recommendations -->
+      <div class="section-group">
+        <div class="section-bar">
+          <h2 class="section-heading">
             <svg class="ic ic-14" aria-hidden="true"><use href="#i-shield-check"/></svg>
-            <span>Рекомендации по оптимизации</span>
+            <span>Рекомендации</span>
           </h2>
         </div>
-        <div class="audit-list" id="recsList"></div>
+        <div class="surface">
+          <div class="audit-list" id="recsList"></div>
+        </div>
       </div>
     </section>
   </div>
 
-  <!-- Safe Execution Confirmation Modal (Executables / UNC) -->
+  <!-- Studio Safe Execution Confirmation Modal (Embed/Inline use in-flow .inline-confirm-bar) -->
   <div class="modal-backdrop" id="execModal" role="dialog" aria-modal="true" aria-labelledby="execModalTitle">
     <div class="modal-dialog">
       <div class="modal-head">
         <div class="modal-head-left">
           <span class="modal-warn-badge" aria-hidden="true">
-            <svg class="ic ic-18"><use href="#i-alert-triangle"/></svg>
+            <svg class="ic ic-18"><use href="#i-shield-alert"/></svg>
           </span>
-          <h3 class="modal-title" id="execModalTitle">Подтверждение запуска скрипта</h3>
+          <h3 class="modal-title" id="execModalTitle">Подтверждение запуска</h3>
         </div>
         <button type="button" class="icon-btn tip-end tip-below" id="btnExecClose" data-tip="Закрыть" aria-label="Закрыть">
           <svg class="ic ic-14" aria-hidden="true"><use href="#i-x"/></svg>
         </button>
       </div>
-      <p class="modal-text">
-        Этот файл является исполняемым скриптом или программой Windows. Для безопасного просмотра откройте код в редакторе либо подтвердите запуск явно.
+      <p class="modal-text" id="execModalText">
+        Этот файл является исполняемым скриптом или программой Windows. Подтвердите запуск явно либо откройте текстовый скрипт в редакторе.
       </p>
       <div class="modal-path" id="execModalPath"></div>
       <div class="modal-actions">

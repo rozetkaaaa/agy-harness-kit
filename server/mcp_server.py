@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Stdlib-only MCP JSON-RPC 2.0 stdio server for Antigravity Harness Kit v2.0.
+"""Stdlib-only MCP JSON-RPC 2.0 stdio server for Antigravity Harness Kit v2.1.
 
 Implements the MCP Apps (SEP-1865) and Antigravity UI entrypoints specification:
 - Resource: ``ui://agy-harness/app.html`` (``text/html;profile=mcp-app``)
 - Model + App tools:
   * ``open_harness_studio`` (``surfaceMode="studio"``, ``aux_pane`` + ``global`` entrypoints)
-  * ``present_files`` (``surfaceMode="inline"``, rich contextual ``items`` + ``layout`` + backward-compatible ``paths``)
+  * ``present_files`` (``embed`` single-file card / ``inline`` / ``compact`` / ``deck``,
+    single-file shorthand ``path``/``title``/``role``/``group`` + ``items`` + legacy ``paths``)
 - App-only tools (``visibility: ["app"]``):
   ``app_get_state``, ``app_update_settings``, ``app_reset_metrics``,
-  ``app_file_action``, ``app_add_file``, ``app_export_preset``
+  ``app_file_action``, ``app_add_file``, ``app_export_preset``,
+  ``app_check_update``, ``app_apply_update``
 
 Supports both standard MCP newline-delimited JSON-RPC 2.0 (UTF-8) AND
 Content-Length framed JSON-RPC 2.0 on stdin/stdout, flushing immediately, with
@@ -19,6 +21,7 @@ All diagnostics go strictly to stderr so stdout remains valid JSON-RPC.
 from __future__ import annotations
 
 import errno
+import importlib
 import inspect
 import json
 import os
@@ -39,7 +42,7 @@ import harness_core  # noqa: E402
 import windows_actions  # noqa: E402
 
 SERVER_NAME = "agy-harness-kit-harness"
-SERVER_VERSION = "2.0.0"
+SERVER_VERSION = "2.1.0"
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 
 APP_RESOURCE_URI = "ui://agy-harness/app.html"
@@ -49,7 +52,8 @@ MAX_CONTENT_LENGTH_BYTES = 16 * 1024 * 1024  # Guard against malformed huge head
 
 VALID_TABS = frozenset({"toggles", "files", "audit"})
 VALID_MODES = frozenset({"off", "balanced", "strict"})
-VALID_LAYOUTS = frozenset({"inline", "compact", "deck"})
+VALID_LAYOUTS = frozenset({"embed", "inline", "compact", "deck"})
+_FALLBACK_BINARY_EXEC_EXTS = frozenset({".exe", ".msi", ".com", ".scr", ".lnk"})
 VALID_FILE_ACTIONS = (
     "reveal",
     "open_folder",
@@ -91,7 +95,7 @@ _FALLBACK_HTML = """<!doctype html>
 </head>
 <body>
   <div class="box">
-    <h1>Antigravity Harness Kit v2.0</h1>
+    <h1>Antigravity Harness Kit v2.1</h1>
     <p>Собранный файл интерфейса <code>ui/dist/harness_app.html</code> пока не найден. Запустите <code>node ui/build.mjs</code> или задайте <code>AGY_HARNESS_APP_HTML</code>.</p>
   </div>
 </body>
@@ -161,16 +165,38 @@ def _clean_meta_text(value: Any, max_len: int = 160) -> str:
     return cleaned
 
 
+def _get_binary_exec_exts() -> frozenset[str]:
+    exts = getattr(harness_core, "BINARY_EXEC_EXTS", None)
+    if isinstance(exts, (set, frozenset)):
+        return frozenset(str(e).lower() for e in exts)
+    return _FALLBACK_BINARY_EXEC_EXTS
+
+
+def _ensure_item_v21_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """Ensure v2.1 file classification fields exist defensively (even for older cores/stores)."""
+    if "is_binary_executable" not in item or not isinstance(item.get("is_binary_executable"), bool):
+        is_folder = bool(item.get("is_folder", False))
+        ext = str(item.get("ext") or "").lower()
+        if not ext and isinstance(item.get("path"), str):
+            ext = Path(item["path"]).suffix.lower()
+        item["is_binary_executable"] = (not is_folder) and (ext in _get_binary_exec_exts())
+    return item
+
+
+def _ensure_files_v21(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [_ensure_item_v21_fields(dict(it)) for it in files if isinstance(it, dict)]
+
+
 def _build_tool_definitions() -> list[dict[str, Any]]:
-    """Return MCP tools/list descriptors conforming to SEP-1865 & contract_v2.md Section 3."""
+    """Return MCP tools/list descriptors conforming to SEP-1865 & Phase 0 Contract §2.8."""
     return [
         {
             "name": "open_harness_studio",
             "title": "Harness & Files Studio",
             "description": (
-                "Открывает студию Antigravity Harness Kit v2.0: калибровка баланса "
-                "(анти-подхалимство / анти-упрямство), File Deck для Windows и аудит плагинов. "
-                "Все аргументы необязательны."
+                "Открывает студию Antigravity Harness Kit v2.1: калибровка баланса "
+                "(анти-подхалимство / анти-упрямство), живая телеметрия, File Deck для Windows, "
+                "диагностика Clone и автообновления. Все аргументы необязательны."
             ),
             "inputSchema": {
                 "type": "object",
@@ -201,16 +227,41 @@ def _build_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "present_files",
-            "title": "Показать контекстные файлы (File Deck)",
+            "title": "Встроить карточку файла (File Deck)",
             "description": (
-                "Рендерит компактную inline-карточку контекстных файлов с ролями и безопасными "
-                "действиями Windows (Открыть/Редактор, Проводник, Папка, Копировать, Превью). "
-                "Предпочитайте `items` с полями `path`, `title`, `role`, `group`; `paths` "
-                "поддерживается для обратной совместимости."
+                "Встраивает интерактивную карточку файла прямо в ответ (layout='embed' по умолчанию "
+                "для 1 файла через сокращённый формат `path`/`title`/`role`/`group`, 'inline' для 2–4, "
+                "'compact' для >=5, 'deck' для полного File Deck) с безопасными действиями Windows "
+                "(Открыть/Запустить/Редактор, Проводник, Папка, Копировать, Превью). "
+                "Встроенная карточка файла показана прямо в этом месте ответа — НЕ дублируйте рядом "
+                "имя файла, markdown-ссылку или путь в бэктиках. Вызывайте по месту упоминания в тексте "
+                "(interleaved), не сваливая все файлы одним списком в начале ответа."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": (
+                            "Сокращённый формат для 1 файла: локальный путь Windows или file:/// URI "
+                            "(автоматически выбирает layout='embed')."
+                        ),
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": (
+                            "Необязательный заголовок файла (при одиночном `path`) "
+                            "или заголовок контекстного блока файлов."
+                        ),
+                    },
+                    "role": {
+                        "type": "string",
+                        "description": "Краткое пояснение роли файла (используется вместе с одиночным `path`).",
+                    },
+                    "group": {
+                        "type": "string",
+                        "description": "Необязательное имя логической группы (используется вместе с одиночным `path`).",
+                    },
                     "items": {
                         "type": "array",
                         "description": "Контекстный список файлов с названием, ролью и группой.",
@@ -242,16 +293,12 @@ def _build_tool_definitions() -> list[dict[str, Any]]:
                         "items": {"type": "string"},
                         "description": "Обратно-совместимый список локальных путей Windows или file:/// URI.",
                     },
-                    "title": {
-                        "type": "string",
-                        "description": "Необязательный заголовок контекстного блока файлов.",
-                    },
                     "layout": {
                         "type": "string",
-                        "enum": ["inline", "compact", "deck"],
+                        "enum": ["embed", "inline", "compact", "deck"],
                         "description": (
-                            "Режим карточки: inline (по умолчанию при <=4 файлах), "
-                            "compact (>4 файлов) или deck (полный File Deck)."
+                            "Режим карточки: embed (по умолчанию при 1 файле — встроенная карточка без шапки), "
+                            "inline (2–4 файла), compact (>=5 файлов) или deck (полный File Deck)."
                         ),
                     },
                 },
@@ -411,6 +458,58 @@ def _build_tool_definitions() -> list[dict[str, Any]]:
                 }
             },
         },
+        {
+            "name": "app_check_update",
+            "title": "Проверить обновления Harness Kit",
+            "description": (
+                "Внутренний инструмент UI: проверяет наличие новой версии Antigravity Harness Kit "
+                "в GitHub Releases / release_manifest.json и обновляет кэш update_state.json."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "force": {
+                        "type": "boolean",
+                        "description": "Игнорировать кэш интервала и выполнить немедленную проверку (по умолчанию false).",
+                    }
+                },
+            },
+            "_meta": {
+                "ui": {
+                    "visibility": ["app"],
+                }
+            },
+        },
+        {
+            "name": "app_apply_update",
+            "title": "Установить обновление Harness Kit",
+            "description": (
+                "Внутренний инструмент UI: безопасно скачивает и устанавливает обновление плагина "
+                "с проверкой SHA-256, резервным копированием и автоматическим откатом при ошибке."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Подтверждение установки обновления (по умолчанию true).",
+                    },
+                    "download_url": {
+                        "type": "string",
+                        "description": "Необязательный HTTPS URL архива релиза из GitHub.",
+                    },
+                    "expected_sha256": {
+                        "type": "string",
+                        "description": "Необязательная ожидаемая контрольная сумма SHA-256 архива.",
+                    },
+                },
+            },
+            "_meta": {
+                "ui": {
+                    "visibility": ["app"],
+                }
+            },
+        },
     ]
 
 
@@ -421,8 +520,8 @@ def _build_resource_definitions() -> list[dict[str, Any]]:
             "name": "Antigravity Harness Studio",
             "title": "Harness Kit Studio & File Deck",
             "description": (
-                "Интерактивный интерфейс Antigravity Harness Kit v2.0: калибровка баланса, "
-                "контекстный File Deck для Windows и аудит здоровья плагинов."
+                "Интерактивный интерфейс Antigravity Harness Kit v2.1: калибровка баланса, "
+                "живая телеметрия, встроенные карточки File Deck для Windows и автообновления."
             ),
             "mimeType": APP_RESOURCE_MIME,
             "_meta": {
@@ -432,6 +531,10 @@ def _build_resource_definitions() -> list[dict[str, Any]]:
             },
         }
     ]
+
+
+class _UnknownToolError(Exception):
+    """Raised when tools/call names a tool not registered on this MCP server."""
 
 
 class HarnessMcpServer:
@@ -464,6 +567,59 @@ class HarnessMcpServer:
         if env_html:
             return Path(env_html)
         return self.plugin_root / "ui" / "dist" / "harness_app.html"
+
+    def _import_updater(self) -> Any | None:
+        """Lazy-import scripts/updater.py without failing if unavailable."""
+        scripts_candidate = self.plugin_root / "scripts"
+        if scripts_candidate.is_dir():
+            s_str = str(scripts_candidate)
+            if s_str not in sys.path:
+                sys.path.insert(0, s_str)
+        try:
+            return importlib.import_module("updater")
+        except ImportError:
+            return None
+        except Exception as exc:
+            _log_stderr(f"Failed importing updater module: {exc}")
+            return None
+
+    def _load_cached_update_status(self) -> dict[str, Any]:
+        """Read cached update_state.json without performing any network I/O."""
+        default_state: dict[str, Any] = {
+            "current_version": SERVER_VERSION,
+            "latest_version": SERVER_VERSION,
+            "update_available": False,
+            "last_checked_at": "",
+            "status": "unknown",
+        }
+        updater_mod = self._import_updater()
+        if updater_mod is None or not hasattr(updater_mod, "load_update_state"):
+            return default_state
+        try:
+            loaded = updater_mod.load_update_state(data_dir=self.data_dir)
+            if isinstance(loaded, dict):
+                merged = dict(default_state)
+                merged.update(loaded)
+                if not merged.get("current_version"):
+                    merged["current_version"] = SERVER_VERSION
+                return merged
+        except Exception as exc:
+            _log_stderr(f"Failed reading cached update state: {exc}")
+        return default_state
+
+    def _inspect_health(self) -> dict[str, Any]:
+        """Call windows_actions.inspect_agy_health passing plugin_root & data_dir when supported."""
+        fn = windows_actions.inspect_agy_health
+        kwargs: dict[str, Any] = {"plugins_dir": self._resolve_plugins_dir()}
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "plugin_root" in params:
+            kwargs["plugin_root"] = self.plugin_root
+        if "data_dir" in params:
+            kwargs["data_dir"] = self.data_dir
+        return fn(**kwargs)
 
     def _read_app_html(self) -> str:
         html_path = self._resolve_app_html_path()
@@ -521,16 +677,19 @@ class HarnessMcpServer:
 
         settings = harness_core.load_settings(data_dir=self.data_dir)
         metrics = harness_core.load_metrics(data_dir=self.data_dir)
-        files = harness_core.load_recent_files(data_dir=self.data_dir)
-        health = windows_actions.inspect_agy_health(plugins_dir=self._resolve_plugins_dir())
+        files = _ensure_files_v21(harness_core.load_recent_files(data_dir=self.data_dir))
+        health = self._inspect_health()
+        update_status = self._load_cached_update_status()
 
         structured: dict[str, Any] = {
+            "version": SERVER_VERSION,
             "activeTab": active_tab,
             "surfaceMode": "studio",
             "settings": settings,
             "metrics": metrics,
             "files": files,
             "health": health,
+            "update_status": update_status,
         }
         if highlight_norm:
             structured["highlight_path"] = highlight_norm
@@ -544,7 +703,8 @@ class HarnessMcpServer:
         return self._tool_result(summary, structured)
 
     def _handle_present_files(self, args: dict[str, Any]) -> dict[str, Any]:
-        # Parse contextual `items` first, then backward-compatible `paths`.
+        # Parse contextual `items`, single-file shorthand (`path`/`title`/`role`/`group`),
+        # and backward-compatible `paths`.
         ordered_entries: list[tuple[str, dict[str, str]]] = []
         seen_keys: dict[str, int] = {}
 
@@ -578,6 +738,14 @@ class HarnessMcpServer:
                 ordered_entries.append((norm, meta))
 
         raw_items = args.get("items")
+        raw_single_path = args.get("path")
+        raw_paths = args.get("paths")
+
+        has_items = isinstance(raw_items, list) and len(raw_items) > 0
+        has_paths = (isinstance(raw_paths, str) and bool(raw_paths.strip())) or (
+            isinstance(raw_paths, list) and len(raw_paths) > 0
+        )
+
         if isinstance(raw_items, list):
             for entry in raw_items:
                 if isinstance(entry, str):
@@ -590,7 +758,17 @@ class HarnessMcpServer:
                         entry.get("group", ""),
                     )
 
-        raw_paths = args.get("paths")
+        if isinstance(raw_single_path, str) and raw_single_path.strip():
+            # When top-level `path` is used alone, `title` describes the file itself;
+            # when mixed with `items`/`paths`, top-level `title` acts as the block header.
+            item_title = args.get("title", "") if (not has_items and not has_paths) else ""
+            _add_entry(
+                raw_single_path,
+                item_title,
+                args.get("role", ""),
+                args.get("group", ""),
+            )
+
         if isinstance(raw_paths, str):
             _add_entry(raw_paths)
         elif isinstance(raw_paths, list):
@@ -616,7 +794,7 @@ class HarnessMcpServer:
 
         settings = harness_core.load_settings(data_dir=self.data_dir)
         metrics = harness_core.load_metrics(data_dir=self.data_dir)
-        files = harness_core.load_recent_files(data_dir=self.data_dir)
+        files = _ensure_files_v21(harness_core.load_recent_files(data_dir=self.data_dir))
 
         files_by_key: dict[str, dict[str, Any]] = {}
         for item in files:
@@ -632,26 +810,37 @@ class HarnessMcpServer:
                 if stored is not None
                 else dict(harness_core.classify_file(norm))
             )
-            # Ensure contextual v2 fields always exist and reflect the request metadata.
+            # Ensure contextual v2.1 fields always exist and reflect the request metadata.
             base_item["title"] = meta["title"] or str(base_item.get("title") or "")
             base_item["role"] = meta["role"] or str(base_item.get("role") or "")
             base_item["group"] = meta["group"] or str(base_item.get("group") or "")
             base_item.setdefault("source", "present_files")
             base_item.setdefault("pinned", False)
+            _ensure_item_v21_fields(base_item)
             focused_items.append(base_item)
             # Keep `files` view synchronized even if running against a v1 core without metadata persistence.
             if stored is not None:
                 stored["title"] = base_item["title"]
                 stored["role"] = base_item["role"]
                 stored["group"] = base_item["group"]
+                stored["is_binary_executable"] = base_item["is_binary_executable"]
 
         raw_layout = args.get("layout")
         if isinstance(raw_layout, str) and raw_layout.strip().lower() in VALID_LAYOUTS:
             layout = raw_layout.strip().lower()
+        elif len(focused_items) == 1:
+            layout = "embed"
+        elif len(focused_items) <= 4:
+            layout = "inline"
         else:
-            layout = "inline" if len(focused_items) <= 4 else "compact"
+            layout = "compact"
 
-        surface_mode = "studio" if layout == "deck" else "inline"
+        if layout == "embed":
+            surface_mode = "embed"
+        elif layout == "deck":
+            surface_mode = "studio"
+        else:
+            surface_mode = "inline"
 
         raw_title = args.get("title")
         title = (
@@ -661,6 +850,7 @@ class HarnessMcpServer:
         )
 
         structured: dict[str, Any] = {
+            "version": SERVER_VERSION,
             "activeTab": "files",
             "surfaceMode": surface_mode,
             "layout": layout,
@@ -673,39 +863,12 @@ class HarnessMcpServer:
         }
 
         if focused_items:
-            def _format_item_line(it: dict[str, Any]) -> str:
-                p = str(it.get("path") or "")
-                name = str(it.get("name") or Path(p).name or p)
-                uri = str(it.get("file_uri") or harness_core.path_to_file_uri(p))
-                it_title = str(it.get("title") or "")
-                it_role = str(it.get("role") or "")
-                if it_title and it_role:
-                    return f"- **{it_title}** ([{name}]({uri})) — {it_role} · `{p}`"
-                if it_title:
-                    return f"- **{it_title}** ([{name}]({uri})) · `{p}`"
-                if it_role:
-                    return f"- [{name}]({uri}) — {it_role} · `{p}`"
-                return f"- [{name}]({uri}) · `{p}`"
-
-            distinct_groups = {
-                str(it.get("group") or "").strip()
-                for it in focused_items
-                if str(it.get("group") or "").strip()
-            }
-            lines = [f"{title} ({len(focused_items)}):"]
-            if len(distinct_groups) >= 2:
-                grouped: dict[str, list[dict[str, Any]]] = {}
-                for it in focused_items:
-                    g = str(it.get("group") or "").strip() or "Прочее"
-                    grouped.setdefault(g, []).append(it)
-                for g_name, g_items in grouped.items():
-                    lines.append(f"\n**{g_name}**")
-                    for it in g_items:
-                        lines.append(_format_item_line(it))
-            else:
-                for it in focused_items:
-                    lines.append(_format_item_line(it))
-            summary = "\n".join(lines)
+            summary = (
+                f"Показана встроенная карточка файла ({len(focused_items)}). "
+                "Встроенная карточка файла показана прямо в этом месте ответа — "
+                "НЕ дублируйте рядом имя файла, markdown-ссылку или путь в бэктиках; "
+                "карточка уже отображена на этом месте ответа."
+            )
         else:
             summary = f"{title}: валидные локальные пути не переданы."
 
@@ -719,17 +882,18 @@ class HarnessMcpServer:
 
         settings = harness_core.load_settings(data_dir=self.data_dir)
         metrics = harness_core.load_metrics(data_dir=self.data_dir)
-        files = harness_core.load_recent_files(data_dir=self.data_dir)
+        files = _ensure_files_v21(harness_core.load_recent_files(data_dir=self.data_dir))
+        update_status = self._load_cached_update_status()
 
         structured: dict[str, Any] = {
+            "version": SERVER_VERSION,
             "settings": settings,
             "metrics": metrics,
             "files": files,
+            "update_status": update_status,
         }
         if include_health:
-            structured["health"] = windows_actions.inspect_agy_health(
-                plugins_dir=self._resolve_plugins_dir()
-            )
+            structured["health"] = self._inspect_health()
 
         summary = (
             f"Состояние загружено: режим={settings.get('anti_sycophancy_mode')}, "
@@ -776,6 +940,108 @@ class HarnessMcpServer:
         )
         return self._tool_result(str(res.get("message", "")), res)
 
+    def _handle_app_check_update(self, args: dict[str, Any]) -> dict[str, Any]:
+        force = bool(args.get("force", False))
+        updater_mod = self._import_updater()
+        if updater_mod is None or not hasattr(updater_mod, "check_for_update"):
+            msg = "Модуль автообновления (scripts/updater.py) недоступен."
+            fallback: dict[str, Any] = {
+                "ok": False,
+                "current_version": SERVER_VERSION,
+                "latest_version": SERVER_VERSION,
+                "update_available": False,
+                "message": msg,
+            }
+            return self._tool_result(msg, {**fallback, "update_status": dict(fallback)})
+
+        try:
+            res = updater_mod.check_for_update(
+                plugin_root=self.plugin_root,
+                data_dir=self.data_dir,
+                force=force,
+            )
+        except Exception as exc:
+            _log_stderr(f"app_check_update error: {exc}")
+            msg = f"Ошибка проверки обновлений: {exc}"
+            err_payload: dict[str, Any] = {
+                "ok": False,
+                "current_version": SERVER_VERSION,
+                "latest_version": SERVER_VERSION,
+                "update_available": False,
+                "message": msg,
+            }
+            return self._tool_result(msg, {**err_payload, "update_status": dict(err_payload)})
+
+        if not isinstance(res, dict):
+            msg = "Модуль обновлений вернул некорректный ответ."
+            err_payload = {
+                "ok": False,
+                "current_version": SERVER_VERSION,
+                "latest_version": SERVER_VERSION,
+                "update_available": False,
+                "message": msg,
+            }
+            return self._tool_result(msg, {**err_payload, "update_status": dict(err_payload)})
+
+        payload = dict(res)
+        payload.setdefault("current_version", SERVER_VERSION)
+        payload.setdefault("update_available", False)
+        payload["update_status"] = dict(res)
+        msg = str(
+            payload.get("message")
+            or (
+                f"Доступна новая версия v{payload.get('latest_version', '')}."
+                if payload.get("update_available")
+                else f"Установлена актуальная версия v{payload.get('current_version', SERVER_VERSION)}."
+            )
+        )
+        return self._tool_result(msg, payload)
+
+    def _handle_app_apply_update(self, args: dict[str, Any]) -> dict[str, Any]:
+        confirm_raw = args.get("confirm", True)
+        confirm = True if confirm_raw is None else bool(confirm_raw)
+        if not confirm:
+            msg = "Установка обновления отменена."
+            return self._tool_result(msg, {"ok": False, "cancelled": True, "message": msg})
+
+        raw_url = args.get("download_url")
+        download_url = raw_url.strip() if isinstance(raw_url, str) and raw_url.strip() else None
+        raw_sha = args.get("expected_sha256")
+        expected_sha256 = raw_sha.strip() if isinstance(raw_sha, str) and raw_sha.strip() else None
+
+        updater_mod = self._import_updater()
+        if updater_mod is None or not hasattr(updater_mod, "apply_update"):
+            msg = "Модуль автообновления (scripts/updater.py) недоступен."
+            return self._tool_result(msg, {"ok": False, "message": msg})
+
+        try:
+            res = updater_mod.apply_update(
+                plugin_root=self.plugin_root,
+                data_dir=self.data_dir,
+                download_url=download_url,
+                expected_sha256=expected_sha256,
+            )
+        except Exception as exc:
+            _log_stderr(f"app_apply_update error: {exc}")
+            msg = f"Ошибка установки обновления: {exc}"
+            return self._tool_result(msg, {"ok": False, "message": msg})
+
+        if not isinstance(res, dict):
+            msg = "Модуль обновлений вернул некорректный ответ."
+            return self._tool_result(msg, {"ok": False, "message": msg})
+
+        payload = dict(res)
+        payload.setdefault("update_status", self._load_cached_update_status())
+        msg = str(
+            payload.get("message")
+            or (
+                "Обновление успешно установлено."
+                if payload.get("ok")
+                else "Не удалось установить обновление."
+            )
+        )
+        return self._tool_result(msg, payload)
+
     def _resolve_file_target(
         self,
         raw_path: Any,
@@ -817,7 +1083,7 @@ class HarnessMcpServer:
         path_str, file_id = self._resolve_file_target(args.get("path"), args.get("file_id"))
 
         if action == "clear_unpinned":
-            files = harness_core.clear_unpinned_files(data_dir=self.data_dir)
+            files = _ensure_files_v21(harness_core.clear_unpinned_files(data_dir=self.data_dir))
             payload = {
                 "ok": True,
                 "action": "clear_unpinned",
@@ -830,7 +1096,7 @@ class HarnessMcpServer:
             if not file_id:
                 msg = "Не указан file_id для закрепления."
                 return self._tool_result(msg, {"ok": False, "action": "pin", "message": msg})
-            files = harness_core.toggle_pin_file(file_id, data_dir=self.data_dir)
+            files = _ensure_files_v21(harness_core.toggle_pin_file(file_id, data_dir=self.data_dir))
             payload = {
                 "ok": True,
                 "action": "pin",
@@ -843,7 +1109,7 @@ class HarnessMcpServer:
             if not file_id:
                 msg = "Не указан file_id для удаления."
                 return self._tool_result(msg, {"ok": False, "action": "remove", "message": msg})
-            files = harness_core.remove_recent_file(file_id, data_dir=self.data_dir)
+            files = _ensure_files_v21(harness_core.remove_recent_file(file_id, data_dir=self.data_dir))
             payload = {
                 "ok": True,
                 "action": "remove",
@@ -952,7 +1218,7 @@ class HarnessMcpServer:
         if added > 0:
             harness_core.increment_metric("files_tracked", added, data_dir=self.data_dir)
 
-        files = harness_core.load_recent_files(data_dir=self.data_dir)
+        files = _ensure_files_v21(harness_core.load_recent_files(data_dir=self.data_dir))
         label = Path(norm).name or norm
         msg = f"Добавлено в File Deck: {label}"
         return self._tool_result(msg, {"ok": True, "message": msg, "files": files})
@@ -967,10 +1233,12 @@ class HarnessMcpServer:
             "app_file_action": self._handle_app_file_action,
             "app_add_file": self._handle_app_add_file,
             "app_export_preset": self._handle_app_export_preset,
+            "app_check_update": self._handle_app_check_update,
+            "app_apply_update": self._handle_app_apply_update,
         }
         handler = handlers.get(name)
         if handler is None:
-            raise KeyError(f"Unknown tool: {name}")
+            raise _UnknownToolError(f"Unknown tool: {name}")
         return handler(arguments)
 
     def handle_message(self, message: Any) -> dict[str, Any] | list[dict[str, Any]] | None:
@@ -1047,8 +1315,9 @@ class HarnessMcpServer:
                             "version": SERVER_VERSION,
                         },
                         "instructions": (
-                            "Antigravity Harness Kit v2.0: bidirectional epistemic calibration, "
-                            "contextual Windows File Deck, and Antigravity plugin health audit."
+                            "Antigravity Harness Kit v2.1: bidirectional epistemic calibration, "
+                            "seamless single-source embedded Windows File Deck cards, "
+                            "Antigravity Clone diagnostics, and GitHub auto-updates."
                         ),
                     },
                 }
@@ -1130,7 +1399,7 @@ class HarnessMcpServer:
                     }
                 try:
                     result = self._dispatch_tool(tool_name, tool_args)
-                except KeyError as exc:
+                except _UnknownToolError as exc:
                     return {
                         "jsonrpc": "2.0",
                         "id": msg_id,

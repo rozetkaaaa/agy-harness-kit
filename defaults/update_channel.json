@@ -1,0 +1,8 @@
+{
+  "repo": "rozetkaaaa/agy-harness-kit",
+  "branch": "main",
+  "check_interval_hours": 6,
+  "releases_api": "https://api.github.com/repos/rozetkaaaa/agy-harness-kit/releases/latest",
+  "manifest_url": "https://raw.githubusercontent.com/rozetkaaaa/agy-harness-kit/main/release_manifest.json",
+  "fallback_zip_url": "https://github.com/rozetkaaaa/agy-harness-kit/archive/refs/heads/main.zip"
+}

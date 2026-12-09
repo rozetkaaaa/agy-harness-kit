@@ -1,6 +1,6 @@
 """Safe Windows-native file, clipboard, preset export, and Antigravity health audit actions.
 
-Stdlib-only module used by the Antigravity Harness Kit v2.0 MCP server.
+Stdlib-only module used by the Antigravity Harness Kit v2.1 MCP server.
 All user-facing messages are in Russian, all paths are resolved dynamically
 at runtime (zero hardcoded usernames), remote UNC paths and executable/script
 extensions are strictly guarded, and filesystem/OS operations never raise
@@ -53,6 +53,35 @@ _FALLBACK_EXECUTABLE_EXTS: frozenset[str] = frozenset(
     }
 )
 
+_FALLBACK_BINARY_EXEC_EXTS: frozenset[str] = frozenset(
+    {
+        ".exe",
+        ".msi",
+        ".com",
+        ".scr",
+        ".lnk",
+    }
+)
+
+_SW_SHOWNORMAL = 1
+_STARTF_USESHOWWINDOW = 0x00000001
+_SE_ERR_ACCESSDENIED = 5
+_SHELLEXECUTE_ERRORS: dict[int, str] = {
+    0: "Недостаточно системной памяти или ресурсов для запуска приложения.",
+    2: "Файл не найден.",
+    3: "Указанный путь или папка не найдены.",
+    5: "Отказано в доступе или запуск отменён в окне контроля учётных записей (UAC).",
+    8: "Недостаточно памяти для завершения операции.",
+    11: "Повреждённый или несовместимый исполняемый файл.",
+    26: "Файл занят другим процессом (нарушение совместного доступа).",
+    27: "Неполная или некорректная ассоциация типа файла в Windows.",
+    28: "Истекло время ожидания ответа приложения (DDE).",
+    29: "Сбой обмена данными с приложением (DDE).",
+    30: "Приложение занято другой операцией (DDE).",
+    31: "Для данного типа файла не назначена программа по умолчанию.",
+    32: "Не найдена необходимая системная библиотека (DLL).",
+}
+
 _PRESET_DEFAULTS_V2: dict[str, Any] = {
     "schema_version": 2,
     "anti_sycophancy_mode": "balanced",
@@ -64,6 +93,8 @@ _PRESET_DEFAULTS_V2: dict[str, Any] = {
     "auto_track_file_deck": True,
     "compact_file_rows": True,
     "safe_script_confirm": True,
+    "auto_check_updates": True,
+    "auto_install_updates": False,
 }
 _PRESET_BOOL_KEYS: tuple[str, ...] = (
     "epistemic_symmetry",
@@ -74,6 +105,8 @@ _PRESET_BOOL_KEYS: tuple[str, ...] = (
     "auto_track_file_deck",
     "compact_file_rows",
     "safe_script_confirm",
+    "auto_check_updates",
+    "auto_install_updates",
 )
 _VALID_MODES: frozenset[str] = frozenset({"off", "balanced", "strict"})
 
@@ -84,6 +117,7 @@ _CONSOLE_SCRIPT_EXTS = frozenset({".bat", ".cmd", ".ps1", ".py"})
 
 _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
 
 
 def _utc_now_iso() -> str:
@@ -94,6 +128,22 @@ def _get_executable_exts() -> frozenset[str]:
     if _harness_core is not None and hasattr(_harness_core, "EXECUTABLE_EXTS"):
         return _harness_core.EXECUTABLE_EXTS
     return _FALLBACK_EXECUTABLE_EXTS
+
+
+def _get_binary_exec_exts() -> frozenset[str]:
+    if _harness_core is not None and hasattr(_harness_core, "BINARY_EXEC_EXTS"):
+        return _harness_core.BINARY_EXEC_EXTS
+    return _FALLBACK_BINARY_EXEC_EXTS
+
+
+BINARY_EXEC_EXTS: frozenset[str] = _get_binary_exec_exts()
+
+
+def _decode_shellexecute_error(code: int) -> str:
+    """Translate Win32 ShellExecuteW return code (<= 32) into a clear Russian message."""
+    if code in _SHELLEXECUTE_ERRORS:
+        return _SHELLEXECUTE_ERRORS[code]
+    return f"Не удалось запустить файл (код ShellExecuteW: {code})."
 
 
 def _load_settings_safe(data_dir: Path | None = None) -> dict[str, Any]:
@@ -216,6 +266,90 @@ def _new_console_creationflags() -> int:
     return flags
 
 
+def _shownormal_startupinfo() -> Any:
+    """Return Windows STARTUPINFO forcing SW_SHOWNORMAL so child GUI/console apps never start hidden."""
+    if os.name != "nt" or not hasattr(subprocess, "STARTUPINFO"):
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", _STARTF_USESHOWWINDOW)
+    si.wShowWindow = _SW_SHOWNORMAL
+    return si
+
+
+def _launch_windows_executable(
+    win_path: str,
+    parent_dir: str,
+    *,
+    verb: str = "open",
+) -> tuple[bool, str]:
+    """Launch a local Windows executable or associated file visibly with explicit working directory.
+
+    Primary: Win32 ``ShellExecuteW(None, verb, win_path, None, parent_dir, SW_SHOWNORMAL)``
+    so portable ``.exe`` apps find adjacent DLLs/configs and NEVER inherit ``SW_HIDE`` or
+    ``CREATE_NO_WINDOW`` from the headless MCP server host.
+    Fallback for ``.exe`` on non-access errors: detached ``subprocess.Popen`` with explicit
+    ``cwd=parent_dir`` and ``STARTF_USESHOWWINDOW`` / ``SW_SHOWNORMAL``.
+    """
+    if os.name != "nt":
+        return False, "Запуск через ShellExecuteW доступен только в среде Windows."
+
+    work_dir = parent_dir or None
+    rc = 0
+    shell_exc: Exception | None = None
+    try:
+        shell32 = ctypes.WinDLL("shell32")
+        shell_exec = shell32.ShellExecuteW
+        shell_exec.argtypes = [
+            wintypes.HWND,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+        ]
+        shell_exec.restype = ctypes.c_void_p
+        raw_res = shell_exec(
+            None,
+            verb,
+            win_path,
+            None,
+            work_dir,
+            _SW_SHOWNORMAL,
+        )
+        rc = int(raw_res or 0)
+    except (OSError, AttributeError, TypeError, ValueError) as exc:
+        shell_exc = exc
+        rc = 0
+
+    if rc > 32:
+        return True, ""
+
+    err_msg = (
+        f"Ошибка ShellExecuteW: {shell_exc}"
+        if shell_exc is not None
+        else _decode_shellexecute_error(rc)
+    )
+
+    ext = Path(win_path).suffix.lower()
+    if ext == ".exe" and rc != _SE_ERR_ACCESSDENIED:
+        try:
+            subprocess.Popen(
+                [win_path],
+                cwd=work_dir,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                startupinfo=_shownormal_startupinfo(),
+                creationflags=_detached_creationflags(),
+            )
+            return True, ""
+        except OSError as popen_exc:
+            return False, f"{err_msg} (резервный запуск не удался: {popen_exc})"
+
+    return False, err_msg
+
+
 def _find_windows_exe(name: str) -> str:
     found = shutil.which(name)
     if found:
@@ -286,6 +420,7 @@ def reveal_in_explorer(path: str) -> dict[str, Any]:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 close_fds=True,
+                startupinfo=_shownormal_startupinfo(),
                 creationflags=_detached_creationflags(),
             )
         else:
@@ -297,6 +432,7 @@ def reveal_in_explorer(path: str) -> dict[str, Any]:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 close_fds=True,
+                startupinfo=_shownormal_startupinfo(),
                 creationflags=_detached_creationflags(),
             )
     except OSError as exc:
@@ -362,6 +498,7 @@ def open_folder(path: str) -> dict[str, Any]:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            startupinfo=_shownormal_startupinfo(),
             creationflags=_detached_creationflags(),
         )
     except OSError as exc:
@@ -441,24 +578,38 @@ def open_file_default(
             "message": f"Файл не найден: {norm}",
         }
 
-    if os.name != "nt" or not hasattr(os, "startfile"):
+    if os.name != "nt":
         return {
             "ok": False,
             "action": "open_default",
             "path": norm,
-            "message": "Открытие файла через os.startfile доступно только в Windows.",
+            "message": "Открытие файла в приложении по умолчанию доступно только в Windows.",
         }
 
     resolved = _safe_resolve(target)
     win_path = os.path.normpath(str(resolved))
-    try:
-        os.startfile(win_path)  # type: ignore[attr-defined]
-    except OSError as exc:
+    parent_dir = os.path.normpath(str(resolved if _safe_is_dir(resolved) else resolved.parent))
+
+    ok, err_msg = _launch_windows_executable(win_path, parent_dir)
+    if not ok:
+        is_access_denied = (
+            "отказано в доступе" in err_msg.lower() or "uac" in err_msg.lower()
+        )
+        is_binary_exec = (not is_dir) and (ext in _get_binary_exec_exts())
+        if not is_access_denied and not is_binary_exec and hasattr(os, "startfile"):
+            try:
+                os.startfile(win_path)  # type: ignore[attr-defined]
+                ok = True
+                err_msg = ""
+            except OSError as exc:
+                err_msg = f"{err_msg} ({exc})" if err_msg else str(exc)
+
+    if not ok:
         return {
             "ok": False,
             "action": "open_default",
             "path": win_path,
-            "message": f"Не удалось открыть файл: {exc}",
+            "message": f"Не удалось открыть файл: {err_msg}",
         }
 
     return {
@@ -488,6 +639,16 @@ def edit_in_editor(path: str) -> dict[str, Any]:
             ),
         }
     target = Path(norm)
+    if not _safe_is_dir(target) and target.suffix.lower() in _get_binary_exec_exts():
+        return {
+            "ok": False,
+            "action": "edit",
+            "path": norm,
+            "message": (
+                "Бинарный файл (.exe/.msi) нельзя открыть в Блокноте — используйте "
+                "«Запустить» или «Проводник»."
+            ),
+        }
     if not _safe_exists(target):
         return {
             "ok": False,
@@ -520,6 +681,7 @@ def edit_in_editor(path: str) -> dict[str, Any]:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            startupinfo=_shownormal_startupinfo(),
             creationflags=_detached_creationflags(),
         )
     except OSError as exc:
@@ -544,7 +706,7 @@ def run_script_confirmed(
     *,
     data_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Run a script in a visible new console window ONLY when confirm_execute=True."""
+    """Run a local script or executable cleanly after safety and confirmation checks."""
     norm = _normalize_path_str(path)
     if not norm:
         return {
@@ -566,16 +728,18 @@ def run_script_confirmed(
         }
 
     if not confirm_execute:
-        return {
-            "ok": False,
-            "action": "run_script",
-            "path": norm,
-            "requires_confirm": True,
-            "message": (
-                "Для запуска скрипта требуется явное подтверждение пользователя "
-                "(confirm_execute=true)."
-            ),
-        }
+        settings = _load_settings_safe(data_dir=data_dir)
+        if bool(settings.get("safe_script_confirm", True)):
+            return {
+                "ok": False,
+                "action": "run_script",
+                "path": norm,
+                "requires_confirm": True,
+                "message": (
+                    "Для запуска исполняемого файла/скрипта требуется явное подтверждение пользователя "
+                    "(confirm_execute=true)."
+                ),
+            }
 
     target = Path(norm)
     if not _safe_exists(target):
@@ -583,21 +747,21 @@ def run_script_confirmed(
             "ok": False,
             "action": "run_script",
             "path": norm,
-            "message": f"Скрипт не найден: {norm}",
+            "message": f"Файл или скрипт не найден: {norm}",
         }
     if not _safe_is_file(target):
         return {
             "ok": False,
             "action": "run_script",
             "path": norm,
-            "message": "Указанный путь не является файлом скрипта.",
+            "message": "Указанный путь не является файлом.",
         }
     if os.name != "nt":
         return {
             "ok": False,
             "action": "run_script",
             "path": norm,
-            "message": "Запуск в консоли Windows доступен только на Windows.",
+            "message": "Запуск в Windows доступен только на платформе Windows.",
         }
 
     resolved = _safe_resolve(target)
@@ -606,15 +770,14 @@ def run_script_confirmed(
     ext = resolved.suffix.lower()
 
     if ext not in _CONSOLE_SCRIPT_EXTS:
-        if ext in _get_executable_exts():
-            try:
-                os.startfile(win_path)  # type: ignore[attr-defined]
-            except OSError as exc:
+        if ext in _get_executable_exts() or ext in _get_binary_exec_exts():
+            ok, err_msg = _launch_windows_executable(win_path, parent_dir)
+            if not ok:
                 return {
                     "ok": False,
                     "action": "run_script",
                     "path": win_path,
-                    "message": f"Не удалось запустить файл: {exc}",
+                    "message": f"Не удалось запустить файл: {err_msg}",
                 }
             return {
                 "ok": True,
@@ -627,7 +790,7 @@ def run_script_confirmed(
             "action": "run_script",
             "path": win_path,
             "message": (
-                f"Консольный запуск поддерживается для .bat, .cmd, .ps1 и .py "
+                f"Запуск поддерживается для исполняемых файлов и скриптов .bat, .cmd, .ps1, .py "
                 f"(получено: {ext or 'без расширения'})."
             ),
         }
@@ -659,6 +822,7 @@ def run_script_confirmed(
             popen_cmd,
             cwd=parent_dir,
             close_fds=True,
+            startupinfo=_shownormal_startupinfo(),
             creationflags=_new_console_creationflags(),
         )
     except OSError as exc:
@@ -805,7 +969,7 @@ def copy_to_clipboard(text: str) -> dict[str, Any]:
 
 
 def _sanitize_portable_preset(raw: dict[str, Any]) -> dict[str, Any]:
-    """Whitelist strictly portable v2.0 settings (ZERO personal paths/data)."""
+    """Whitelist strictly portable v2.1 settings (ZERO personal paths/data)."""
     preset: dict[str, Any] = dict(_PRESET_DEFAULTS_V2)
     mode = raw.get("anti_sycophancy_mode")
     if isinstance(mode, str) and mode.strip().lower() in _VALID_MODES:
@@ -887,7 +1051,12 @@ def export_settings_preset_action(
                 )
                 if isinstance(exported, dict):
                     preset = _sanitize_portable_preset(exported)
-                if not _safe_is_file(target_path):
+                needs_sync = (
+                    not _safe_is_file(target_path)
+                    or not isinstance(exported, dict)
+                    or any(k not in exported for k in _PRESET_BOOL_KEYS)
+                )
+                if needs_sync:
                     _atomic_write_json_ntfs(target_path, preset)
             else:
                 _atomic_write_json_ntfs(target_path, preset)
@@ -1087,13 +1256,230 @@ def _is_always_on_rule_file(rule_path: Path) -> bool:
     return True
 
 
-def inspect_agy_health(plugins_dir: Path | None = None) -> dict[str, Any]:
-    """Read-only audit of Antigravity plugins computing rules token budget and plugin health.
+def _clean_env_dir(key: str) -> str:
+    val = os.environ.get(key, "").strip()
+    if not val or "${" in val:
+        return ""
+    upper = val.upper()
+    if "%PLUGIN_" in upper or "%ANTIGRAVITY_" in upper:
+        return ""
+    return val
+
+
+def _is_reparse_or_link(path: Path) -> bool:
+    """Return True if path itself is an NTFS junction, reparse point, or symlink."""
+    path_str = str(path)
+    try:
+        isjunction = getattr(os.path, "isjunction", None)
+        if callable(isjunction) and isjunction(path_str):
+            return True
+    except OSError:
+        pass
+    try:
+        if os.path.islink(path_str):
+            return True
+    except OSError:
+        pass
+    if os.name == "nt":
+        try:
+            st = os.lstat(path_str)
+            attrs = getattr(st, "st_file_attributes", 0)
+            if isinstance(attrs, int) and (attrs & _FILE_ATTRIBUTE_REPARSE_POINT):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _path_is_or_via_junction(path: Path) -> tuple[bool, str]:
+    """Detect whether path or any ancestor traverses a junction/symlink and return realpath."""
+    try:
+        logical_str = os.path.normpath(os.path.abspath(str(path)))
+    except OSError:
+        logical_str = os.path.normpath(str(path))
+
+    try:
+        real_str = os.path.normpath(os.path.realpath(logical_str))
+    except OSError:
+        real_str = logical_str
+
+    is_junction = False
+    cur = Path(logical_str)
+    for _ in range(16):
+        if cur.parent == cur:
+            break
+        if _is_reparse_or_link(cur):
+            is_junction = True
+            break
+        cur = cur.parent
+
+    # Also honor symlink/junction redirection (and mocked realpath) when not an 8.3 short path.
+    if not is_junction and "~" not in logical_str and "~" not in real_str:
+        if os.path.normcase(logical_str) != os.path.normcase(real_str):
+            is_junction = True
+
+    return is_junction, real_str
+
+
+def _is_clone_username() -> bool:
+    """Detect isolated Antigravity clone user identity dynamically without hardcoded usernames."""
+    candidates: list[str] = []
+    for env_key in ("USERNAME", "USER"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            candidates.append(val)
+    try:
+        home_name = Path.home().name
+        if home_name:
+            candidates.append(home_name)
+    except Exception:
+        pass
+    for raw in candidates:
+        low = raw.lower()
+        if "antigravity" in low and "clone" in low:
+            return True
+    return False
+
+
+def _resolve_runtime_plugin_root(plugin_root: Path | None = None) -> Path:
+    """Resolve logical plugin root preserving NTFS junction paths when present."""
+    env_root = _clean_env_dir("PLUGIN_ROOT")
+    if plugin_root is not None:
+        cand = Path(plugin_root)
+        if env_root:
+            try:
+                env_path = Path(env_root)
+                env_is_junc, env_real = _path_is_or_via_junction(env_path)
+                cand_real = os.path.normpath(os.path.realpath(str(cand)))
+                if env_is_junc and os.path.normcase(env_real) == os.path.normcase(cand_real):
+                    return env_path
+            except OSError:
+                pass
+        return cand
+    if env_root:
+        return Path(env_root)
+    return Path(os.path.abspath(__file__)).parent.parent
+
+
+def _resolve_runtime_data_dir(data_dir: Path | None = None) -> Path:
+    """Resolve logical plugin_data dir preserving NTFS junction paths when present."""
+    if data_dir is not None:
+        return Path(data_dir)
+    if _harness_core is not None and hasattr(_harness_core, "get_plugin_data_dir"):
+        try:
+            return Path(_harness_core.get_plugin_data_dir())
+        except Exception:
+            pass
+    env_data = _clean_env_dir("PLUGIN_DATA")
+    if env_data:
+        return Path(env_data)
+    app_data = _clean_env_dir("ANTIGRAVITY_APP_DATA_DIR")
+    if app_data:
+        return Path(app_data) / "plugin_data" / "agy-harness-kit"
+    return Path.home() / ".gemini" / "antigravity" / "plugin_data" / "agy-harness-kit"
+
+
+def _probe_dir_writable(dir_path: Path) -> bool:
+    """Verify real filesystem write permission via a transient probe file (zero stray files)."""
+    try:
+        if _safe_exists(dir_path):
+            if not _safe_is_dir(dir_path):
+                return False
+            probe_dir = dir_path
+        else:
+            cur = dir_path.parent
+            while cur != cur.parent and not _safe_exists(cur):
+                cur = cur.parent
+            if not _safe_is_dir(cur):
+                return False
+            probe_dir = cur
+
+        probe_file = probe_dir / f".agy_write_probe_{os.getpid()}_{time.monotonic_ns()}.tmp"
+        fd = os.open(str(probe_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            os.write(fd, b"ok")
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            try:
+                os.unlink(str(probe_file))
+            except OSError:
+                pass
+        return True
+    except OSError:
+        return False
+
+
+def _read_plugin_version(eff_root: Path) -> str:
+    """Read plugin version from plugin.json with safe v2.1.0 fallback."""
+    manifest = _read_json_safe(eff_root / "plugin.json")
+    if isinstance(manifest, dict):
+        ver = manifest.get("version")
+        if isinstance(ver, str) and ver.strip():
+            return ver.strip()
+    return "2.1.0"
+
+
+def _inspect_runtime_env(
+    *,
+    plugin_root: Path | None = None,
+    data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Collect Main/Clone runtime diagnostics, junction topology, and plugin_data writability."""
+    eff_root = _resolve_runtime_plugin_root(plugin_root)
+    eff_data = _resolve_runtime_data_dir(data_dir)
+
+    try:
+        plugin_root_str = os.path.normpath(os.path.abspath(str(eff_root)))
+    except OSError:
+        plugin_root_str = os.path.normpath(str(eff_root))
+
+    try:
+        plugin_data_str = os.path.normpath(os.path.abspath(str(eff_data)))
+    except OSError:
+        plugin_data_str = os.path.normpath(str(eff_data))
+
+    plugin_root_is_junction, plugin_root_real = _path_is_or_via_junction(eff_root)
+    plugin_data_is_junction, plugin_data_real = _path_is_or_via_junction(eff_data)
+    running_as_clone = _is_clone_username() or plugin_root_is_junction or plugin_data_is_junction
+    plugin_data_writable = _probe_dir_writable(eff_data)
+    shared_state_ok = (
+        bool(plugin_data_writable and plugin_data_is_junction)
+        if running_as_clone
+        else bool(plugin_data_writable)
+    )
+    version = _read_plugin_version(eff_root)
+
+    return {
+        "version": version,
+        "mode": "clone" if running_as_clone else "main",
+        "running_as_clone": running_as_clone,
+        "plugin_root": plugin_root_str,
+        "plugin_root_real": plugin_root_real,
+        "plugin_root_is_junction": plugin_root_is_junction,
+        "plugin_data_dir": plugin_data_str,
+        "plugin_data_real": plugin_data_real,
+        "plugin_data_is_junction": plugin_data_is_junction,
+        "plugin_data_writable": plugin_data_writable,
+        "shared_state_ok": shared_state_ok,
+    }
+
+
+def inspect_agy_health(
+    plugins_dir: Path | None = None,
+    *,
+    plugin_root: Path | None = None,
+    data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Read-only audit of Antigravity plugins computing rules token budget, health, and runtime_env.
 
     SECURITY: Never reads ~/.gemini/config/config.json, never returns env vars,
     tokens, credentials, or secret files.
     """
     base_dir = Path(plugins_dir) if plugins_dir is not None else _resolve_default_plugins_dir()
+    runtime_env = _inspect_runtime_env(plugin_root=plugin_root, data_dir=data_dir)
 
     rules_files: list[dict[str, Any]] = []
     plugins: list[dict[str, Any]] = []
@@ -1203,6 +1589,7 @@ def inspect_agy_health(plugins_dir: Path | None = None) -> dict[str, Any]:
         hooks_count=hooks_count,
         mcp_servers_count=mcp_servers_count,
         base_exists=_safe_is_dir(base_dir),
+        runtime_env=runtime_env,
     )
 
     return {
@@ -1212,6 +1599,7 @@ def inspect_agy_health(plugins_dir: Path | None = None) -> dict[str, Any]:
         "plugins": plugins,
         "hooks_count": hooks_count,
         "mcp_servers_count": mcp_servers_count,
+        "runtime_env": runtime_env,
         "recommendations": recommendations,
     }
 
@@ -1224,6 +1612,7 @@ def _build_recommendations(
     hooks_count: int,
     mcp_servers_count: int,
     base_exists: bool,
+    runtime_env: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     recs: list[dict[str, str]] = []
     idx = 1
@@ -1240,13 +1629,53 @@ def _build_recommendations(
         )
         idx += 1
 
+    def add_runtime_env_issues() -> None:
+        if not isinstance(runtime_env, dict):
+            return
+        if runtime_env.get("shared_state_ok", True):
+            return
+        is_clone = bool(runtime_env.get("running_as_clone", False))
+        writable = bool(runtime_env.get("plugin_data_writable", True))
+        data_is_junc = bool(runtime_env.get("plugin_data_is_junction", False))
+        if is_clone and not writable:
+            add(
+                "high",
+                "Клон не может записывать в каталог данных плагина (plugin_data)",
+                (
+                    "В изолированной среде клона отсутствуют права NTFS Modify на каталог "
+                    "plugin_data — настройки, метрики и File Deck не сохраняются. "
+                    "Обновите права доступа клона на общий каталог .gemini."
+                ),
+            )
+        elif is_clone and not data_is_junc:
+            add(
+                "medium",
+                "В режиме клона plugin_data не связан через NTFS-junction",
+                (
+                    "Каталог plugin_data работает локально в профиле клона и не ссылается на "
+                    "основной профиль — настройки и File Deck не синхронизируются между окнами."
+                ),
+            )
+        elif not writable:
+            add(
+                "high",
+                "Нет прав на запись в каталог данных плагина (plugin_data)",
+                (
+                    "Не удалось записать тестовый файл в plugin_data. Проверьте права NTFS "
+                    "на каталог данных Antigravity Harness Kit."
+                ),
+            )
+
     if not base_exists:
+        add_runtime_env_issues()
         add(
             "low",
             "Каталог пользовательских плагинов ещё не создан",
             "Директория ~/.gemini/config/plugins/ не найдена. После установки плагинов здесь отобразится аудит правил и хуков.",
         )
         return recs
+
+    add_runtime_env_issues()
 
     pct = round((rules_estimated_tokens / RULES_BUDGET_LIMIT_TOKENS) * 100, 1)
     if rules_estimated_tokens > RULES_BUDGET_LIMIT_TOKENS:

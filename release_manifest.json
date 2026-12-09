@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "version": "2.1.0",
+  "tag": "v2.1.0",
+  "released_at": "2026-12-09T01:33:33Z",
+  "repo": "rozetkaaaa/agy-harness-kit",
+  "zip_filename": "agy-harness-kit-v2.1.0-portable.zip",
+  "zip_url": "https://github.com/rozetkaaaa/agy-harness-kit/releases/download/v2.1.0/agy-harness-kit-v2.1.0-portable.zip",
+  "sha256": "acd6daae6c4594e67c6f7855a6021908ce180d359aeb6d3e2ea9fbb15c4da9cd",
+  "size_bytes": 431649,
+  "changelog": "v2.1.0 (+ Design System v2.2 & Phosphor Icons): Obsidian Dark / Crisp Paper Light UI with 51 Phosphor Duotone+Regular SVG icons, frameless single-source embed File Deck + in-flow executable confirm, Markdown-safe bidirectional epistemic calibration + live telemetry, Win32 ShellExecuteW .exe launch, Antigravity Clone-safe Win32 LockFileEx, and cross-device GitHub auto-updater with iex-safe update.ps1 & SHA-256 verification."
+}

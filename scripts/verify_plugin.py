@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""End-to-end validator for the agy-harness-kit Antigravity plugin (v2.0).
+"""End-to-end validator for the agy-harness-kit Antigravity plugin (v2.1).
 
 Stdlib-only (compatible with `python -S`). Validates:
   1. plugin.json (valid JSONC/JSON, allowed top-level fields only, semver, logo, prompts)
-  2. defaults/settings.preset.json (v2.0 schema, sanitized toggles only, 0 personal data)
-  3. rules/AGENTS.md (exists, < 4,000 bytes, plain markdown without YAML frontmatter)
-  4. hooks.json (valid JSON, 6 events, existing scripts, no ${PLUGIN_ROOT} in command)
-  5. mcp_config.json (valid JSON, harness server, ${PLUGIN_ROOT}/${PLUGIN_DATA}, 0 leaks)
-  6. ui/dist/harness_app.html (< 10 MiB, 0 external script/link/@import, 0 UI emojis, inline SVG)
-  7. Full portability & privacy scan (excl. node_modules: 0 user paths/usernames, 0 runtime leaks)
-  8. Structure & Core API (all 29 v2.0 Contract Section 2 exports under `python -S`)
-  9. All 3 unittest suites (test_harness_core.py, test_hook_runner.py, test_mcp_server.py)
+  2. defaults/settings.preset.json (v2.1 schema, sanitized toggles only, 0 personal data)
+  3. defaults/update_channel.json & scripts/updater.py (HTTPS GitHub repo, python -S API, 0 leaks)
+  4. rules/AGENTS.md (exists, < 4,000 bytes, plain markdown without YAML frontmatter)
+  5. hooks.json (valid JSON, 6 events, existing scripts, no ${PLUGIN_ROOT} in command)
+  6. mcp_config.json (valid JSON, harness server, ${PLUGIN_ROOT}/${PLUGIN_DATA}, 0 leaks)
+  7. ui/dist/harness_app.html (< 10 MiB, 0 external script/link/@import, 0 UI emojis, inline SVG)
+  8. Full portability & privacy scan (excl. node_modules: 0 user paths/usernames, 0 runtime leaks)
+  9. Structure & Core API (all 31 v2.1 Contract Section 2 exports under `python -S`)
+ 10. All 4 unittest suites (test_harness_core.py, test_hook_runner.py, test_updater.py, test_mcp_server.py)
 
 Exit codes:
   0 - All checks passed
@@ -30,6 +31,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 ALLOWED_PLUGIN_FIELDS = frozenset(
     {
@@ -66,6 +68,8 @@ ALLOWED_PRESET_KEYS = frozenset(
         "auto_track_file_deck",
         "compact_file_rows",
         "safe_script_confirm",
+        "auto_check_updates",
+        "auto_install_updates",
         "updated_at",
     }
 )
@@ -79,6 +83,8 @@ REQUIRED_PRESET_BOOL_KEYS = (
     "auto_track_file_deck",
     "compact_file_rows",
     "safe_script_confirm",
+    "auto_check_updates",
+    "auto_install_updates",
 )
 
 REQUIRED_CORE_EXPORTS = (
@@ -113,6 +119,30 @@ REQUIRED_CORE_EXPORTS = (
     "export_settings_preset",
     "detect_contrarianism",
     "detect_epistemic_failure",
+    # v2.1 additions (2 exports -> 31 total)
+    "BINARY_EXEC_EXTS",
+    "record_audit_event",
+)
+
+REQUIRED_UPDATER_EXPORTS = (
+    "parse_semver",
+    "is_newer_version",
+    "load_update_state",
+    "should_background_check",
+    "check_for_update",
+    "apply_update",
+    "rollback_update",
+)
+
+ALLOWED_UPDATE_HOSTS = frozenset(
+    {
+        "github.com",
+        "api.github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "codeload.github.com",
+    }
 )
 
 RULES_MAX_BYTES = 4_000
@@ -120,9 +150,19 @@ HTML_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB
 
 SKIP_DIRS = frozenset({"node_modules", "__pycache__", ".git", ".venv", "venv"})
 FORBIDDEN_LEAKED_FILENAMES = frozenset(
-    {"recent_files.json", "metrics.json", "settings.json", "config.json", ".env"}
+    {
+        "recent_files.json",
+        "metrics.json",
+        "settings.json",
+        "update_state.json",
+        "config.json",
+        ".env",
+    }
 )
-FORBIDDEN_LEAKED_DIRS = frozenset({"turn_state", "plugin-data", "plugin_data"})
+FORBIDDEN_LEAKED_DIRS = frozenset({"turn_state", "plugin-data", "plugin_data", "backups"})
+ALLOWED_RELEASE_AUX_FILES = frozenset(
+    {"update.ps1", "update.sh", "release_manifest.json", "SHA256SUMS.txt"}
+)
 GENERIC_USERNAMES = frozenset({"root", "user", "admin", "runner", "vscode", "codespace"})
 PLACEHOLDER_SEGMENTS = frozenset(
     {
@@ -492,6 +532,166 @@ def check_preset_defaults(plugin_root: Path) -> dict[str, Any]:
         passed,
         summary,
         {"schema_version": sv, "mode": mode, "keys": sorted(data.keys()), "errors": errors},
+    )
+
+
+def check_updater_channel(
+    plugin_root: Path, home_variants: list[str], usernames: list[str]
+) -> dict[str, Any]:
+    channel_path = plugin_root / "defaults" / "update_channel.json"
+    updater_path = plugin_root / "scripts" / "updater.py"
+    errors: list[str] = []
+    repo_val: str | None = None
+    missing_exports: list[str] = []
+
+    if not channel_path.is_file():
+        errors.append("defaults/update_channel.json is missing")
+    else:
+        try:
+            raw_ch = channel_path.read_text(encoding="utf-8")
+            ch_data = json.loads(raw_ch)
+        except Exception as exc:
+            errors.append(f"defaults/update_channel.json is not valid JSON: {exc}")
+            raw_ch = ""
+            ch_data = None
+
+        if isinstance(ch_data, dict):
+            repo = ch_data.get("repo")
+            if not isinstance(repo, str) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo.strip()
+            ):
+                errors.append(
+                    f"defaults/update_channel.json 'repo' must be 'owner/repo', got {repo!r}"
+                )
+            else:
+                repo_val = repo.strip()
+
+            branch = ch_data.get("branch")
+            if not isinstance(branch, str) or not branch.strip():
+                errors.append("defaults/update_channel.json 'branch' must be a non-empty string")
+
+            interval = ch_data.get("check_interval_hours")
+            if (
+                not isinstance(interval, (int, float))
+                or isinstance(interval, bool)
+                or interval <= 0
+            ):
+                errors.append(
+                    f"defaults/update_channel.json 'check_interval_hours' must be > 0, got {interval!r}"
+                )
+
+            for url_key in ("releases_api", "manifest_url", "fallback_zip_url"):
+                u = ch_data.get(url_key)
+                if not isinstance(u, str) or not u.strip():
+                    errors.append(
+                        f"defaults/update_channel.json missing non-empty URL field {url_key!r}"
+                    )
+                    continue
+                parsed = urlparse(u.strip())
+                host = (parsed.hostname or "").lower()
+                if parsed.scheme.lower() != "https":
+                    errors.append(
+                        f"defaults/update_channel.json {url_key!r} must use HTTPS: {u!r}"
+                    )
+                elif host not in ALLOWED_UPDATE_HOSTS:
+                    errors.append(
+                        f"defaults/update_channel.json {url_key!r} host {host!r} is not an allowlisted GitHub host"
+                    )
+                elif repo_val and repo_val.lower() not in parsed.path.lower():
+                    errors.append(
+                        f"defaults/update_channel.json {url_key!r} does not reference repo {repo_val!r}"
+                    )
+
+            raw_lower = raw_ch.lower()
+            for hv in home_variants:
+                if hv.lower() in raw_lower:
+                    errors.append("defaults/update_channel.json contains hardcoded home path")
+                    break
+            for uname in usernames:
+                if len(uname) >= 4 and re.search(
+                    rf"(?i)(?:^|[^a-z0-9]){re.escape(uname)}(?:$|[^a-z0-9])", raw_ch
+                ):
+                    errors.append("defaults/update_channel.json contains hardcoded OS username")
+                    break
+            if re.search(r"(?i)(?:(?<![a-z0-9+.-])[a-z]:(?:\\{1,2}|/)|/users/|/home/)", raw_ch):
+                errors.append("defaults/update_channel.json contains a hardcoded filesystem path")
+        elif ch_data is not None:
+            errors.append("defaults/update_channel.json root must be a JSON object")
+
+    if not updater_path.is_file():
+        errors.append("scripts/updater.py is missing")
+    else:
+        try:
+            raw_up = updater_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(f"scripts/updater.py could not be read as UTF-8: {exc}")
+            raw_up = ""
+
+        if raw_up:
+            raw_up_lower = raw_up.lower()
+            for hv in home_variants:
+                if hv.lower() in raw_up_lower:
+                    errors.append("scripts/updater.py contains hardcoded home path")
+                    break
+            for uname in usernames:
+                if len(uname) >= 4 and re.search(
+                    rf"(?i)(?:^|[^a-z0-9]){re.escape(uname)}(?:$|[^a-z0-9])", raw_up
+                ):
+                    errors.append("scripts/updater.py contains hardcoded OS username")
+                    break
+
+        probe_code = (
+            "import json, sys; "
+            f"sys.path.insert(0, {str(updater_path.parent)!r}); "
+            "import updater as up; "
+            f"req = {list(REQUIRED_UPDATER_EXPORTS)!r}; "
+            "missing = [k for k in req if not hasattr(up, k)]; "
+            "print(json.dumps(missing))"
+        )
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-S", "-c", probe_code],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                timeout=15,
+            )
+            if proc.returncode != 0:
+                errors.append(
+                    f"scripts/updater.py failed `python -S` stdlib-only import: {(proc.stderr or proc.stdout).strip()[:300]}"
+                )
+            else:
+                try:
+                    missing_exports = json.loads(proc.stdout.strip())
+                    if missing_exports:
+                        errors.append(
+                            f"scripts/updater.py missing Contract §2.9 exports: {missing_exports}"
+                        )
+                except Exception as exc:
+                    errors.append(f"Could not parse updater.py export check output: {exc}")
+        except subprocess.TimeoutExpired:
+            errors.append("scripts/updater.py `python -S` import probe timed out after 15s")
+
+    passed = len(errors) == 0
+    summary = (
+        f"Valid HTTPS GitHub channel ({repo_val}) & scripts/updater.py exports "
+        f"{len(REQUIRED_UPDATER_EXPORTS)}/{len(REQUIRED_UPDATER_EXPORTS)} symbols under `python -S`"
+        if passed
+        else "; ".join(errors[:4]) + (f" (+{len(errors) - 4} more)" if len(errors) > 4 else "")
+    )
+    return _make_result(
+        "updater_and_channel",
+        passed,
+        summary,
+        {
+            "repo": repo_val,
+            "missing_exports": missing_exports,
+            "errors": errors,
+        },
     )
 
 
@@ -936,6 +1136,7 @@ def check_portability_scan(
 ) -> dict[str, Any]:
     violations: list[dict[str, Any]] = []
     files_scanned = 0
+    aux_release_files: list[str] = []
 
     user_regexes: list[tuple[str, re.Pattern[str]]] = []
     for uname in usernames:
@@ -1006,6 +1207,8 @@ def check_portability_scan(
                 continue
 
             files_scanned += 1
+            if rel in ALLOWED_RELEASE_AUX_FILES:
+                aux_release_files.append(rel)
             is_test_or_doc = (
                 fname.startswith("test_")
                 or fpath.suffix.lower() in {".md", ".txt"}
@@ -1070,7 +1273,11 @@ def check_portability_scan(
         "portability_scan",
         passed,
         summary,
-        {"files_scanned": files_scanned, "violations": violations[:25]},
+        {
+            "files_scanned": files_scanned,
+            "aux_release_files": sorted(aux_release_files),
+            "violations": violations[:25],
+        },
     )
 
 
@@ -1079,8 +1286,10 @@ def check_core_and_skill_structure(plugin_root: Path) -> dict[str, Any]:
 
     required_files = [
         "defaults/settings.preset.json",
+        "defaults/update_channel.json",
         "scripts/harness_core.py",
         "scripts/hook_runner.py",
+        "scripts/updater.py",
         "scripts/package_release.py",
         "server/mcp_server.py",
         "server/windows_actions.py",
@@ -1134,14 +1343,14 @@ def check_core_and_skill_structure(plugin_root: Path) -> dict[str, Any]:
                 missing_exports = json.loads(proc.stdout.strip())
                 if missing_exports:
                     errors.append(
-                        f"scripts/harness_core.py missing v2.0 Contract Section 2 exports: {missing_exports}"
+                        f"scripts/harness_core.py missing v2.1 Contract Section 2 exports: {missing_exports}"
                     )
             except Exception as exc:
                 errors.append(f"Could not parse harness_core export check output: {exc}")
 
     passed = len(errors) == 0
     summary = (
-        f"All core files present; harness_core exports {len(REQUIRED_CORE_EXPORTS)}/{len(REQUIRED_CORE_EXPORTS)} v2.0 symbols under `python -S`"
+        f"All core files present; harness_core exports {len(REQUIRED_CORE_EXPORTS)}/{len(REQUIRED_CORE_EXPORTS)} v2.1 symbols under `python -S`"
         if passed
         else "; ".join(errors)
     )
@@ -1232,6 +1441,7 @@ def run_all_checks(plugin_root: Path, *, skip_tests: bool = False) -> dict[str, 
     checks: list[dict[str, Any]] = [
         check_plugin_manifest(plugin_root),
         check_preset_defaults(plugin_root),
+        check_updater_channel(plugin_root, home_variants, usernames),
         check_rules_agents_md(plugin_root),
         check_hooks_config(plugin_root),
         check_mcp_config(plugin_root, home_variants, usernames),
@@ -1245,6 +1455,7 @@ def run_all_checks(plugin_root: Path, *, skip_tests: bool = False) -> dict[str, 
             [
                 run_test_suite(plugin_root, "scripts", "test_harness_core.py"),
                 run_test_suite(plugin_root, "scripts", "test_hook_runner.py"),
+                run_test_suite(plugin_root, "scripts", "test_updater.py"),
                 run_test_suite(plugin_root, "server", "test_mcp_server.py"),
             ]
         )
@@ -1265,7 +1476,7 @@ def run_all_checks(plugin_root: Path, *, skip_tests: bool = False) -> dict[str, 
 
 
 def print_text_report(report: dict[str, Any]) -> None:
-    print(f"=== Antigravity Plugin Verification (v2.0): {report['plugin']} ===")
+    print(f"=== Antigravity Plugin Verification (v2.1): {report['plugin']} ===")
     for item in report["checks"]:
         badge = "PASS" if item["passed"] else "FAIL"
         print(f"  [{badge}] {item['name']}: {item['summary']}")
@@ -1288,7 +1499,7 @@ def print_text_report(report: dict[str, Any]) -> None:
 def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     parser = argparse.ArgumentParser(
-        description="Validate agy-harness-kit v2.0 plugin structure, preset, CSP, zero-emoji UI, portability, and test suites."
+        description="Validate agy-harness-kit v2.1 plugin structure, preset, updater channel, CSP, zero-emoji UI, portability, and test suites."
     )
     parser.add_argument(
         "--plugin-root",

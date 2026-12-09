@@ -4,14 +4,14 @@
       {
         "type": "command",
         "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
-        "timeout": 5
+        "timeout": 8
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
         "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
-        "timeout": 5
+        "timeout": 8
       }
     ],
     "PreToolUse": [
@@ -21,19 +21,19 @@
           {
             "type": "command",
             "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
-            "timeout": 5
+            "timeout": 8
           }
         ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "read_file|write_file|edit_file|run_command|.*present_files",
+        "matcher": "read_file|write_file|edit_file|run_command|call_mcp_tool|.*present_files",
         "hooks": [
           {
             "type": "command",
             "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
-            "timeout": 5
+            "timeout": 8
           }
         ]
       }
@@ -42,14 +42,14 @@
       {
         "type": "command",
         "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
-        "timeout": 5
+        "timeout": 8
       }
     ],
     "Stop": [
       {
         "type": "command",
         "command": "python -S scripts/hook_runner.py || py -3 -S scripts/hook_runner.py || python3 -S scripts/hook_runner.py",
-        "timeout": 5
+        "timeout": 8
       }
     ]
   }

@@ -1,15 +1,18 @@
-"""Core stdlib-only engine for Antigravity Harness Kit v2.0.
+"""Core stdlib-only engine for Antigravity Harness Kit v2.1.
 
 Designed for fast startup under `python -S` (no third-party imports, no `site`).
 Implements Windows NTFS 16-process race-safe atomic JSON state storage with
-stale-lock recovery and read-failure protection, cross-PC preset seeding/export,
+cross-user / cross-junction Win32 LockFileEx locking, hook lock-timeout guards,
+corrupt-file backup and read-failure protection, cross-PC preset seeding/export,
 bilingual RU+EN bidirectional epistemic calibration (sycophancy + contrarianism
-+ meta-discussion guard), RFC 8089 Windows path/URI handling, contextual file
-metadata tracking, and O(1) tail-first Antigravity JSONL transcript parsing.
++ meta-discussion guard + markdown-emphasis normalization), RFC 8089 Windows
+path/URI handling, contextual file metadata tracking, live audit telemetry, and
+O(1) tail-first Antigravity JSONL transcript parsing.
 """
 
 from __future__ import annotations
 
+import calendar
 import errno
 import json
 import ntpath
@@ -18,11 +21,6 @@ from pathlib import Path
 import re
 import threading
 import time
-
-try:
-    import msvcrt  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover - non-Windows fallback
-    msvcrt = None  # type: ignore[assignment]
 
 try:
     import fcntl  # type: ignore[import-not-found]
@@ -44,6 +42,8 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "auto_track_file_deck": True,
     "compact_file_rows": True,
     "safe_script_confirm": True,
+    "auto_check_updates": True,
+    "auto_install_updates": False,
     "updated_at": "",
 }
 
@@ -58,17 +58,38 @@ _BOOL_SETTING_KEYS: frozenset[str] = frozenset({
     "auto_track_file_deck",
     "compact_file_rows",
     "safe_script_confirm",
+    "auto_check_updates",
+    "auto_install_updates",
 })
+
+_MAX_RECENT_EVENTS = 15
+_VALID_EVENT_KINDS: frozenset[str] = frozenset({
+    "audit_clean",
+    "pushback",
+    "sycophancy_retry",
+    "sycophancy_warn",
+    "contrarianism_retry",
+    "contrarianism_warn",
+    "edit_blocked",
+})
+_VALID_EVENT_POLES: frozenset[str] = frozenset({"none", "sycophancy", "contrarianism"})
+_VALID_EVENT_SEVERITIES: frozenset[str] = frozenset({"none", "medium", "high"})
+_SIGNAL_LABEL_RE = re.compile(r"^[a-z0-9_.-]{1,64}$")
 
 _DEFAULT_METRICS: dict[str, object] = {
     "schema_version": 2,
+    "turns_audited": 0,
+    "verifications_run": 0,
     "pushbacks_detected": 0,
     "sycophancy_caught": 0,
+    "sycophancy_warnings": 0,
     "contrarianism_caught": 0,
+    "contrarianism_warnings": 0,
     "unverified_edits_blocked": 0,
     "file_footers_injected": 0,
     "files_tracked": 0,
     "last_event_at": "",
+    "recent_events": [],
 }
 
 _DEFAULT_TURN_STATE: dict[str, object] = {
@@ -86,6 +107,14 @@ _DEFAULT_TURN_STATE: dict[str, object] = {
     "presented_paths": [],
     "updated_at": "",
 }
+
+BINARY_EXEC_EXTS: frozenset[str] = frozenset({
+    ".exe",
+    ".msi",
+    ".com",
+    ".scr",
+    ".lnk",
+})
 
 EXECUTABLE_EXTS: frozenset[str] = frozenset({
     ".bat",
@@ -133,6 +162,7 @@ PREVIEWABLE_EXTS: frozenset[str] = frozenset({
 })
 
 _CATEGORY_EXTS: dict[str, frozenset[str]] = {
+    "executable": BINARY_EXEC_EXTS,
     "script": frozenset({
         ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".vbs", ".vbe",
         ".jse", ".wsf", ".wsh", ".sh", ".bash", ".zsh", ".fish",
@@ -282,96 +312,214 @@ def _backup_corrupt_file(path: Path) -> None:
         pass
 
 
-_WIN_MUTEX_CACHE: tuple[object, object, object, object] | None = None
+_WIN_LOCK_CACHE: tuple[object, object, object, object, type, int] | None = None
+_WIN_GENERIC_READ = 0x80000000
+_WIN_GENERIC_WRITE = 0x40000000
+_WIN_FILE_SHARE_READ = 0x00000001
+_WIN_FILE_SHARE_WRITE = 0x00000002
+_WIN_OPEN_ALWAYS = 4
+_WIN_FILE_ATTRIBUTE_NORMAL = 0x00000080
+_WIN_LOCKFILE_FAIL_IMMEDIATELY = 0x00000001
+_WIN_LOCKFILE_EXCLUSIVE_LOCK = 0x00000002
+_WIN_ERROR_LOCK_VIOLATION = 33
+_WIN_ERROR_IO_PENDING = 997
 
 
-def _get_win32_mutex_api() -> tuple[object, object, object, object] | None:
-    """Lazy-load Win32 named-mutex API (kernel FIFO queue, zero polling, crash-safe WAIT_ABANDONED)."""
-    global _WIN_MUTEX_CACHE
-    if _WIN_MUTEX_CACHE is not None:
-        return _WIN_MUTEX_CACHE
+def _get_win32_lock_api() -> tuple[object, object, object, object, type, int] | None:
+    """Lazy-load Win32 LockFileEx API (cross-user NTFS ACL safe, kernel crash auto-release)."""
+    global _WIN_LOCK_CACHE
+    if _WIN_LOCK_CACHE is not None:
+        return _WIN_LOCK_CACHE
     if os.name != "nt":
         return None
     try:
         import ctypes
 
+        class _OVERLAPPED(ctypes.Structure):
+            _fields_ = [
+                ("Internal", ctypes.c_size_t),
+                ("InternalHigh", ctypes.c_size_t),
+                ("Offset", ctypes.c_uint32),
+                ("OffsetHigh", ctypes.c_uint32),
+                ("hEvent", ctypes.c_void_p),
+            ]
+
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
-        create_mutex = k32.CreateMutexW
-        create_mutex.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-        create_mutex.restype = ctypes.c_void_p
+        create_file = k32.CreateFileW
+        create_file.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        create_file.restype = ctypes.c_void_p
 
-        wait_single = k32.WaitForSingleObject
-        wait_single.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-        wait_single.restype = ctypes.c_uint32
+        lock_file_ex = k32.LockFileEx
+        lock_file_ex.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        lock_file_ex.restype = ctypes.c_int
 
-        release_mutex = k32.ReleaseMutex
-        release_mutex.argtypes = [ctypes.c_void_p]
-        release_mutex.restype = ctypes.c_int
+        unlock_file_ex = k32.UnlockFileEx
+        unlock_file_ex.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        unlock_file_ex.restype = ctypes.c_int
 
         close_handle = k32.CloseHandle
         close_handle.argtypes = [ctypes.c_void_p]
         close_handle.restype = ctypes.c_int
 
-        _WIN_MUTEX_CACHE = (create_mutex, wait_single, release_mutex, close_handle)
-        return _WIN_MUTEX_CACHE
+        invalid_handle = int(ctypes.c_void_p(-1).value or 0)
+        _WIN_LOCK_CACHE = (
+            create_file,
+            lock_file_ex,
+            unlock_file_ex,
+            close_handle,
+            _OVERLAPPED,
+            invalid_handle,
+        )
+        return _WIN_LOCK_CACHE
     except Exception:
         return None
 
 
-class _FileMutex:
-    """Thread + cross-process FIFO lock (Win32 named mutex / POSIX flock) + stale-lock cleanup (>5s).
+def _resolve_lock_timeout(timeout_sec: float | None) -> float:
+    if timeout_sec is not None:
+        val = float(timeout_sec)
+        if 0.0 < val < 86400.0:
+            return max(0.01, val)
+    raw = os.environ.get("AGY_HARNESS_LOCK_TIMEOUT", "").strip()
+    if raw:
+        try:
+            env_val = float(raw)
+            if 0.0 < env_val < 86400.0:
+                return max(0.01, env_val)
+        except ValueError:
+            pass
+    return 10.0
 
+
+class _FileMutex:
+    """Thread + cross-process lock (Win32 LockFileEx / POSIX flock) across NTFS junctions & users.
+
+    Canonicalizes target via os.path.realpath() so Main and Clone junctions lock
+    the exact same underlying .<name>.lock file. OS kernel auto-releases on crash.
     Never silently enters unlocked on timeout (prevents concurrent state corruption).
     """
 
-    __slots__ = ("_target_path", "_timeout_sec", "_fd", "_win_handle", "_locked", "_lock_path")
+    __slots__ = (
+        "_target_path",
+        "_timeout_sec",
+        "_fd",
+        "_win_handle",
+        "_locked",
+        "_lock_path",
+        "_state_lock_held",
+    )
 
-    def __init__(self, target_path: Path, timeout_sec: float = 10.0) -> None:
-        self._target_path = target_path
-        self._timeout_sec = timeout_sec
+    def __init__(self, target_path: Path, timeout_sec: float | None = None) -> None:
+        self._target_path = Path(target_path)
+        self._timeout_sec = _resolve_lock_timeout(timeout_sec)
         self._fd: int | None = None
         self._win_handle: int | None = None
         self._locked = False
-        self._lock_path = target_path.parent / f".{target_path.name}.lock"
+        self._state_lock_held = False
+        real_target = Path(os.path.realpath(str(self._target_path)))
+        self._lock_path = real_target.parent / f".{real_target.name}.lock"
 
-    def _try_reclaim_stale_lock(self) -> None:
-        try:
-            st = os.stat(str(self._lock_path))
-            if time.time() - st.st_mtime > _STALE_LOCK_SECONDS:
-                os.unlink(str(self._lock_path))
-        except OSError:
-            pass
+    def _compute_lock_path(self) -> Path:
+        self._target_path.parent.mkdir(parents=True, exist_ok=True)
+        real_target = Path(os.path.realpath(str(self._target_path)))
+        real_target.parent.mkdir(parents=True, exist_ok=True)
+        self._lock_path = real_target.parent / f".{real_target.name}.lock"
+        return self._lock_path
 
     def __enter__(self) -> None:
-        _STATE_LOCK.acquire()
+        # Warm Win32 ctypes bindings BEFORE starting the lock-wait budget so one-time
+        # `import ctypes` latency under `python -S` never eats AGY_HARNESS_LOCK_TIMEOUT.
+        win_api = _get_win32_lock_api()
+        deadline = time.monotonic() + self._timeout_sec
+        if not _STATE_LOCK.acquire(timeout=self._timeout_sec):
+            raise TimeoutError(f"Timed out acquiring process state lock for {self._target_path}")
+        self._state_lock_held = True
         try:
-            self._target_path.parent.mkdir(parents=True, exist_ok=True)
-            self._try_reclaim_stale_lock()
+            lock_path = self._compute_lock_path()
+            pid = os.getpid()
+            tid = threading.get_ident()
 
-            # Windows: kernel-managed FIFO named mutex (zero starvation, zero .lock clutter,
-            # instant handoff, auto-recovers WAIT_ABANDONED on process crash).
-            win_api = _get_win32_mutex_api()
+            # Windows: kernel LockFileEx on realpath .<name>.lock (obeys NTFS directory ACLs
+            # across Main & Clone users, auto-releases on process crash).
             if win_api is not None:
-                create_mutex, wait_single, _, _ = win_api
-                norm_key = os.path.abspath(str(self._target_path)).lower()
-                mutex_name = f"Local\\AgyHarnessKit_{_sha1_hex(norm_key)[:32]}"
-                handle = create_mutex(None, 0, mutex_name)
-                if handle:
-                    self._win_handle = int(handle)
-                    timeout_ms = max(100, int(self._timeout_sec * 1000))
-                    res = int(wait_single(handle, timeout_ms))
-                    # WAIT_OBJECT_0 (0x0) or WAIT_ABANDONED (0x80) both grant ownership
-                    if res in (0x0, 0x80):
+                import ctypes
+
+                create_file, lock_file_ex, _, _, overlapped_cls, invalid_handle = win_api
+                lock_str = str(lock_path)
+                open_attempt = 0
+                handle: int | None = None
+                while True:
+                    raw_handle = create_file(
+                        lock_str,
+                        _WIN_GENERIC_READ | _WIN_GENERIC_WRITE,
+                        _WIN_FILE_SHARE_READ | _WIN_FILE_SHARE_WRITE,
+                        None,
+                        _WIN_OPEN_ALWAYS,
+                        _WIN_FILE_ATTRIBUTE_NORMAL,
+                        None,
+                    )
+                    if raw_handle and int(raw_handle) != invalid_handle:
+                        handle = int(raw_handle)
+                        break
+                    err = ctypes.get_last_error()
+                    remaining = deadline - time.monotonic()
+                    if err in _WIN_TRANSIENT_ERRORS and remaining > 0.0:
+                        jitter = ((pid ^ tid ^ open_attempt) % 7) * 0.0005
+                        delay = min(remaining, min(0.015, 0.001 * (1.25 ** min(open_attempt, 20))) + jitter)
+                        time.sleep(delay)
+                        open_attempt += 1
+                        continue
+                    if remaining <= 0.0 and err in _WIN_TRANSIENT_ERRORS:
+                        raise TimeoutError(f"Timed out opening Win32 lock file {lock_path} (winerror={err})")
+                    raise OSError(None, f"CreateFileW failed for {lock_path} (winerror={err})", lock_str, err)
+
+                self._win_handle = handle
+                ov = overlapped_cls()
+                lock_flags = _WIN_LOCKFILE_EXCLUSIVE_LOCK | _WIN_LOCKFILE_FAIL_IMMEDIATELY
+                attempt = 0
+                while True:
+                    ok = int(lock_file_ex(handle, lock_flags, 0, 1, 0, ctypes.byref(ov)))
+                    if ok:
                         self._locked = True
                         return
-                    raise TimeoutError(f"Timed out acquiring Win32 mutex for {self._target_path} (rc={res})")
+                    err = ctypes.get_last_error()
+                    if err in (_WIN_ERROR_LOCK_VIOLATION, _WIN_ERROR_IO_PENDING):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0.0:
+                            raise TimeoutError(f"Timed out acquiring LockFileEx for {lock_path} (winerror={err})")
+                        jitter = ((pid ^ tid ^ attempt) % 5) * 0.0004
+                        delay = min(remaining, min(0.005, 0.0008 * (1.2 ** min(attempt, 20))) + jitter)
+                        time.sleep(delay)
+                        attempt += 1
+                        continue
+                    raise OSError(None, f"LockFileEx failed for {lock_path} (winerror={err})", lock_str, err)
 
             # POSIX / fallback advisory flock
-            lock_path = self._lock_path
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o660)
             self._fd = fd
-            deadline = time.monotonic() + self._timeout_sec
+            attempt = 0
             while True:
                 try:
                     if fcntl is not None:
@@ -379,9 +527,12 @@ class _FileMutex:
                     self._locked = True
                     return
                 except OSError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"Timed out acquiring lock for {self._target_path}")
-                    time.sleep(0.005)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.0:
+                        raise TimeoutError(f"Timed out acquiring lock for {lock_path}")
+                    delay = min(remaining, min(0.015, 0.002 * (1.25 ** min(attempt, 20))))
+                    time.sleep(delay)
+                    attempt += 1
         except Exception:
             self._cleanup_enter_failure()
             raise
@@ -390,7 +541,7 @@ class _FileMutex:
         wh = self._win_handle
         self._win_handle = None
         if wh is not None:
-            win_api = _get_win32_mutex_api()
+            win_api = _get_win32_lock_api()
             if win_api is not None:
                 try:
                     win_api[3](wh)  # CloseHandle
@@ -404,17 +555,22 @@ class _FileMutex:
                 os.close(fd)
             except OSError:
                 pass
-        _STATE_LOCK.release()
+        if self._state_lock_held:
+            self._state_lock_held = False
+            _STATE_LOCK.release()
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
         try:
             wh = self._win_handle
             if wh is not None:
-                win_api = _get_win32_mutex_api()
+                win_api = _get_win32_lock_api()
                 if win_api is not None:
                     if self._locked:
                         try:
-                            win_api[2](wh)  # ReleaseMutex
+                            import ctypes
+
+                            ov = win_api[4]()
+                            win_api[2](wh, 0, 1, 0, ctypes.byref(ov))  # UnlockFileEx
                         except Exception:
                             pass
                     try:
@@ -436,10 +592,12 @@ class _FileMutex:
             self._win_handle = None
             self._fd = None
             self._locked = False
-            _STATE_LOCK.release()
+            if self._state_lock_held:
+                self._state_lock_held = False
+                _STATE_LOCK.release()
 
 
-def _file_mutex(target_path: Path, timeout_sec: float = 10.0) -> _FileMutex:
+def _file_mutex(target_path: Path, timeout_sec: float | None = None) -> _FileMutex:
     return _FileMutex(target_path, timeout_sec)
 
 
@@ -482,7 +640,7 @@ def _read_for_mutation(path: Path) -> object | None:
     raise OSError(f"Transient read error on {path}; aborting mutation to preserve state")
 
 
-def _atomic_write_json(path: Path, payload: object) -> None:
+def _atomic_write_json(path: Path, payload: object, *, compact: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: str | None = None
     pid = os.getpid()
@@ -501,8 +659,11 @@ def _atomic_write_json(path: Path, payload: object) -> None:
         if fd is None or tmp_path is None:
             raise OSError(f"Unable to create unique temp file for {path}")
         with os.fdopen(fd, "w", encoding="utf-8") as tmp:
-            json.dump(payload, tmp, ensure_ascii=False, indent=2)
-            tmp.write("\n")
+            if compact:
+                json.dump(payload, tmp, ensure_ascii=False, separators=(",", ":"))
+            else:
+                json.dump(payload, tmp, ensure_ascii=False, indent=2)
+                tmp.write("\n")
             tmp.flush()
 
         for attempt in range(_REPLACE_MAX_RETRIES):
@@ -613,8 +774,107 @@ def export_settings_preset(
     return dict(preset)
 
 
+def _sanitize_signal_label(raw: object) -> str:
+    """Extract a privacy-safe ASCII signal label (never user text, assistant text, or paths)."""
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    if not s:
+        return ""
+    if len(s) >= 2 and s[1] == ":" and s[0].isalpha():
+        return ""
+    if "://" in s:
+        return ""
+    head = s.split(":", 1)[0].strip().lower()
+    if not head or "\\" in head or "/" in head:
+        return ""
+    if _SIGNAL_LABEL_RE.fullmatch(head):
+        return head
+    return ""
+
+
+def _sanitize_signals(signals: object) -> list[str]:
+    if not isinstance(signals, (list, tuple)):
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw_sig in signals:
+        lbl = _sanitize_signal_label(raw_sig)
+        if lbl and lbl not in seen:
+            seen.add(lbl)
+            cleaned.append(lbl)
+            if len(cleaned) >= 8:
+                break
+    return cleaned
+
+
+def _build_audit_event(
+    *,
+    ts: str,
+    kind: object,
+    pole: object = "none",
+    severity: object = "none",
+    mode: object = "balanced",
+    signals: object = None,
+) -> dict[str, object]:
+    raw_kind = str(kind).strip().lower() if isinstance(kind, str) else ""
+    if raw_kind in _VALID_EVENT_KINDS:
+        clean_kind = raw_kind
+    else:
+        clean_kind = _sanitize_signal_label(raw_kind) or "audit_clean"
+
+    raw_pole = str(pole).strip().lower() if isinstance(pole, str) else "none"
+    clean_pole = raw_pole if raw_pole in _VALID_EVENT_POLES else "none"
+
+    raw_sev = str(severity).strip().lower() if isinstance(severity, str) else "none"
+    clean_sev = raw_sev if raw_sev in _VALID_EVENT_SEVERITIES else "none"
+
+    raw_mode = str(mode).strip().lower() if isinstance(mode, str) else "balanced"
+    clean_mode = raw_mode if raw_mode in _VALID_ANTI_SYCOPHANCY_MODES else "balanced"
+
+    clean_ts = ts.strip() if isinstance(ts, str) else ""
+    return {
+        "ts": clean_ts,
+        "kind": clean_kind,
+        "pole": clean_pole,
+        "severity": clean_sev,
+        "mode": clean_mode,
+        "signals": _sanitize_signals(signals),
+    }
+
+
+def _sanitize_audit_event(raw: object) -> dict[str, object] | None:
+    if not isinstance(raw, dict):
+        return None
+    raw_ts = raw.get("ts")
+    ts_str = raw_ts.strip() if isinstance(raw_ts, str) else ""
+    return _build_audit_event(
+        ts=ts_str,
+        kind=raw.get("kind"),
+        pole=raw.get("pole", "none"),
+        severity=raw.get("severity", "none"),
+        mode=raw.get("mode", "balanced"),
+        signals=raw.get("signals"),
+    )
+
+
+def _clone_metrics(data: dict[str, object]) -> dict[str, object]:
+    out = dict(data)
+    raw_events = data.get("recent_events")
+    if isinstance(raw_events, list):
+        out["recent_events"] = [
+            {**ev, "signals": list(ev["signals"]) if isinstance(ev.get("signals"), list) else []}
+            for ev in raw_events
+            if isinstance(ev, dict)
+        ]
+    else:
+        out["recent_events"] = []
+    return out
+
+
 def _merge_metrics(raw: object) -> dict[str, object]:
     merged: dict[str, object] = dict(_DEFAULT_METRICS)
+    merged["recent_events"] = []
     if not isinstance(raw, dict):
         return merged
     for key, val in raw.items():
@@ -623,6 +883,17 @@ def _merge_metrics(raw: object) -> dict[str, object]:
         if key == "last_event_at":
             if isinstance(val, str):
                 merged["last_event_at"] = val
+            continue
+        if key == "recent_events":
+            if isinstance(val, list):
+                events: list[dict[str, object]] = []
+                for entry in val:
+                    ev = _sanitize_audit_event(entry)
+                    if ev is not None:
+                        events.append(ev)
+                        if len(events) >= _MAX_RECENT_EVENTS:
+                            break
+                merged["recent_events"] = events
             continue
         if isinstance(val, int) and not isinstance(val, bool):
             merged[key] = max(0, val)
@@ -639,22 +910,73 @@ def increment_metric(key: str, delta: int = 1, data_dir: Path | None = None) -> 
     path = _resolve_data_dir(data_dir) / "metrics.json"
     with _file_mutex(path):
         current = _merge_metrics(_read_for_mutation(path))
-        if key and key not in ("schema_version", "last_event_at"):
+        if key and key not in ("schema_version", "last_event_at", "recent_events"):
             prev = current.get(key, 0)
             prev_int = prev if isinstance(prev, int) and not isinstance(prev, bool) else 0
             current[key] = max(0, prev_int + int(delta))
             current["last_event_at"] = _utc_now_iso()
         current["schema_version"] = 2
         _atomic_write_json(path, current)
-        return dict(current)
+        return _clone_metrics(current)
+
+
+def record_audit_event(
+    kind: str,
+    *,
+    pole: str = "none",
+    severity: str = "none",
+    mode: str = "balanced",
+    signals: list[str] | None = None,
+    increments: dict[str, int] | None = None,
+    data_dir: Path | None = None,
+) -> dict[str, object]:
+    """Atomically increment metric counters, prepend a privacy-safe audit event, and update last_event_at."""
+    path = _resolve_data_dir(data_dir) / "metrics.json"
+    with _file_mutex(path):
+        current = _merge_metrics(_read_for_mutation(path))
+        now_iso = _utc_now_iso()
+        if isinstance(increments, dict):
+            for inc_key, inc_delta in increments.items():
+                if (
+                    not isinstance(inc_key, str)
+                    or not inc_key
+                    or inc_key in ("schema_version", "last_event_at", "recent_events")
+                    or isinstance(inc_delta, bool)
+                ):
+                    continue
+                try:
+                    delta_int = int(inc_delta)
+                except (TypeError, ValueError):
+                    continue
+                prev = current.get(inc_key, 0)
+                prev_int = prev if isinstance(prev, int) and not isinstance(prev, bool) else 0
+                current[inc_key] = max(0, prev_int + delta_int)
+
+        event = _build_audit_event(
+            ts=now_iso,
+            kind=kind,
+            pole=pole,
+            severity=severity,
+            mode=mode,
+            signals=signals,
+        )
+        raw_events = current.get("recent_events")
+        events = list(raw_events) if isinstance(raw_events, list) else []
+        events.insert(0, event)
+        current["recent_events"] = events[:_MAX_RECENT_EVENTS]
+        current["last_event_at"] = now_iso
+        current["schema_version"] = 2
+        _atomic_write_json(path, current)
+        return _clone_metrics(current)
 
 
 def reset_metrics(data_dir: Path | None = None) -> dict[str, object]:
     path = _resolve_data_dir(data_dir) / "metrics.json"
     with _file_mutex(path):
         fresh: dict[str, object] = dict(_DEFAULT_METRICS)
+        fresh["recent_events"] = []
         _atomic_write_json(path, fresh)
-        return dict(fresh)
+        return _clone_metrics(fresh)
 
 
 def _turn_state_path(conversation_id: str, data_dir: Path | None) -> Path:
@@ -675,7 +997,7 @@ def _merge_turn_state(raw: object) -> dict[str, object]:
     if not isinstance(raw, dict):
         return merged
     for k, v in raw.items():
-        if k not in _DEFAULT_TURN_STATE and isinstance(k, str):
+        if k not in _DEFAULT_TURN_STATE and k != "presented_paths_this_turn" and isinstance(k, str):
             merged[k] = v
     if isinstance(raw.get("last_user_input_hash"), str):
         merged["last_user_input_hash"] = raw["last_user_input_hash"]
@@ -686,8 +1008,20 @@ def _merge_turn_state(raw: object) -> dict[str, object]:
             merged[bool_key] = raw[bool_key]
     if isinstance(raw.get("pushback_signals"), list):
         merged["pushback_signals"] = [str(x) for x in raw["pushback_signals"]]
-    if isinstance(raw.get("presented_paths"), list):
-        merged["presented_paths"] = [str(x) for x in raw["presented_paths"]]
+    combined_presented: list[str] = []
+    seen_presented: set[str] = set()
+    for pkey in ("presented_paths", "presented_paths_this_turn"):
+        raw_list = raw.get(pkey)
+        if isinstance(raw_list, list):
+            for entry in raw_list:
+                s = str(entry).strip()
+                if not s:
+                    continue
+                low = s.lower()
+                if low not in seen_presented:
+                    seen_presented.add(low)
+                    combined_presented.append(s)
+    merged["presented_paths"] = combined_presented
     for int_key in (
         "last_initial_steps",
         "verification_tools_run",
@@ -753,11 +1087,37 @@ _QUOTED_EXAMPLE_RE = re.compile(
 _LEADING_NOISE_RE = re.compile(r"^[\s>#*_~—–\-•:;!.,()\[\]]+")
 
 
+_MD_BOLD_ITALIC_STAR_RE = re.compile(r"\*\*\*([^\s*](?:(?:(?!\*\*\*)[^\r\n])*?[^\s*])?)\*\*\*")
+_MD_BOLD_STAR_RE = re.compile(r"\*\*([^\s*](?:(?:(?!\*\*)[^\r\n])*?[^\s*])?)\*\*")
+_MD_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*([^\s*](?:[^\r\n*]*?[^\s*])?)\*(?!\*)")
+_MD_BOLD_ITALIC_UNDER_RE = re.compile(r"(?<!\w)___([^\s_](?:(?:(?!___)[^\r\n])*?[^\s_])?)___(?!\w)")
+_MD_BOLD_UNDER_RE = re.compile(r"(?<!\w)__([^\s_](?:(?:(?!__)[^\r\n])*?[^\s_])?)__(?!\w)")
+_MD_ITALIC_UNDER_RE = re.compile(r"(?<!\w)_([^\s_](?:[^\r\n_]*?[^\s_])?)_(?!\w)")
+_MD_STRIKE_RE = re.compile(r"~~([^\s~](?:[^\r\n~]*?[^\s~])?)~~")
+
+
+def _strip_markdown_emphasis(text: str) -> str:
+    """Strip inline Markdown emphasis delimiters without mangling snake_case identifiers."""
+    cleaned = text
+    for pattern in (
+        _MD_BOLD_ITALIC_STAR_RE,
+        _MD_BOLD_STAR_RE,
+        _MD_ITALIC_STAR_RE,
+        _MD_BOLD_ITALIC_UNDER_RE,
+        _MD_BOLD_UNDER_RE,
+        _MD_ITALIC_UNDER_RE,
+        _MD_STRIKE_RE,
+    ):
+        cleaned = pattern.sub(r"\1", cleaned)
+    return cleaned
+
+
 def _normalize_match_text(text: str, *, strip_quotes: bool = False) -> str:
-    """Strip code/blockquotes and normalize typographic apostrophes + RU ё->е."""
+    """Strip code/blockquotes/markdown emphasis and normalize typographic apostrophes + RU ё->е."""
     cleaned = _FENCED_CODE_RE.sub(" ", text)
     cleaned = _INLINE_CODE_RE.sub(" ", cleaned)
     cleaned = _BLOCKQUOTE_LINE_RE.sub(" ", cleaned)
+    cleaned = _strip_markdown_emphasis(cleaned)
     cleaned = (
         cleaned.replace("\u2019", "'")
         .replace("\u2018", "'")
@@ -1792,6 +2152,7 @@ def classify_file(win_path: str) -> dict[str, object]:
                 break
 
     is_executable = (not is_folder) and (ext in EXECUTABLE_EXTS)
+    is_binary_executable = (not is_folder) and (ext in BINARY_EXEC_EXTS)
     preview_supported = (not is_folder) and (ext in PREVIEWABLE_EXTS)
 
     return {
@@ -1804,6 +2165,7 @@ def classify_file(win_path: str) -> dict[str, object]:
         "ext": ext,
         "category": category,
         "is_executable": is_executable,
+        "is_binary_executable": is_binary_executable,
         "preview_supported": preview_supported,
     }
 
@@ -2016,13 +2378,59 @@ def _parse_recent_raw(raw: object) -> list[dict[str, object]]:
         item.setdefault("title", "")
         item.setdefault("role", "")
         item.setdefault("group", "")
+        if "is_binary_executable" not in item:
+            ext_val = str(item.get("ext", "")).lower()
+            cat_val = str(item.get("category", "")).lower()
+            item["is_binary_executable"] = (cat_val != "folder") and (ext_val in BINARY_EXEC_EXTS)
         deduped.append(item)
     return _sort_and_cap_recent(deduped)
 
 
+_RECENT_SKIP_WINDOW_SECONDS = 10.0
+
+
+def _iso_to_epoch(ts: str) -> float | None:
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        return float(calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ")))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _can_skip_recent_entry(
+    prev: dict[str, object] | None,
+    key: str,
+    top5_keys: set[str],
+    *,
+    source: str,
+    now_epoch: float,
+    new_title: str,
+    new_role: str,
+    new_group: str,
+) -> bool:
+    if prev is None or key not in top5_keys:
+        return False
+    if str(prev.get("source", "")) != source:
+        return False
+    prev_epoch = _iso_to_epoch(str(prev.get("last_seen", "")))
+    if prev_epoch is None or abs(now_epoch - prev_epoch) > _RECENT_SKIP_WINDOW_SECONDS:
+        return False
+    prev_title = _clean_meta_str(prev.get("title"), max_len=120)
+    prev_role = _clean_meta_str(prev.get("role"), max_len=200)
+    prev_group = _clean_meta_str(prev.get("group"), max_len=80)
+    if new_title and new_title != prev_title:
+        return False
+    if new_role and new_role != prev_role:
+        return False
+    if new_group and new_group != prev_group:
+        return False
+    return True
+
+
 def _save_recent_items_unlocked(path: Path, items: list[dict[str, object]]) -> list[dict[str, object]]:
     ordered = _sort_and_cap_recent(items)
-    _atomic_write_json(path, {"schema_version": 2, "items": ordered})
+    _atomic_write_json(path, {"schema_version": 2, "items": ordered}, compact=True)
     return ordered
 
 
@@ -2043,7 +2451,6 @@ def record_recent_files(
     if not paths:
         return 0
     path = _resolve_data_dir(data_dir) / "recent_files.json"
-    now_iso = _utc_now_iso()
 
     norm_meta: dict[str, dict[str, str]] = {}
     if isinstance(metadata_by_path, dict):
@@ -2055,33 +2462,60 @@ def record_recent_files(
                 norm_meta[nk.lower()] = meta_val
             norm_meta[raw_k.strip().lower()] = meta_val
 
+    prepared: list[tuple[str, str, str, str, str, str]] = []
+    seen_in_batch: set[str] = set()
+    for raw_p in paths:
+        if not isinstance(raw_p, str):
+            continue
+        norm = normalize_windows_path(raw_p)
+        if not norm:
+            continue
+        key = norm.lower()
+        if key in seen_in_batch:
+            continue
+        seen_in_batch.add(key)
+        meta = norm_meta.get(key) or norm_meta.get(raw_p.strip().lower()) or {}
+        prepared.append((
+            raw_p,
+            norm,
+            key,
+            _clean_meta_str(meta.get("title"), max_len=120),
+            _clean_meta_str(meta.get("role"), max_len=200),
+            _clean_meta_str(meta.get("group"), max_len=80),
+        ))
+
+    if not prepared:
+        return 0
+
+    now_epoch = time.time()
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_epoch))
+
     with _file_mutex(path):
         existing = _parse_recent_raw(_read_for_mutation(path))
+        top5_keys: set[str] = {
+            str(it["path"]).lower() for it in existing[:5] if isinstance(it.get("path"), str)
+        }
         by_key: dict[str, dict[str, object]] = {
             str(it["path"]).lower(): it for it in existing if isinstance(it.get("path"), str)
         }
         new_keys: set[str] = set()
-        seen_in_batch: set[str] = set()
         touched = False
-        for raw_p in paths:
-            if not isinstance(raw_p, str):
-                continue
-            norm = normalize_windows_path(raw_p)
-            if not norm:
-                continue
-            key = norm.lower()
-            if key in seen_in_batch:
-                continue
-            seen_in_batch.add(key)
+        for raw_p, _norm, key, new_title, new_role, new_group in prepared:
             prev = by_key.get(key)
+            if _can_skip_recent_entry(
+                prev,
+                key,
+                top5_keys,
+                source=source,
+                now_epoch=now_epoch,
+                new_title=new_title,
+                new_role=new_role,
+                new_group=new_group,
+            ):
+                continue
             if prev is None:
                 new_keys.add(key)
             info = classify_file(raw_p)
-            meta = norm_meta.get(key) or norm_meta.get(raw_p.strip().lower()) or {}
-
-            new_title = _clean_meta_str(meta.get("title"), max_len=120)
-            new_role = _clean_meta_str(meta.get("role"), max_len=200)
-            new_group = _clean_meta_str(meta.get("group"), max_len=80)
 
             prev_title = _clean_meta_str(prev.get("title"), max_len=120) if prev else ""
             prev_role = _clean_meta_str(prev.get("role"), max_len=200) if prev else ""
@@ -2100,6 +2534,7 @@ def record_recent_files(
                 "ext": info["ext"],
                 "category": info["category"],
                 "is_executable": info["is_executable"],
+                "is_binary_executable": info["is_binary_executable"],
                 "preview_supported": info["preview_supported"],
                 "source": source,
                 "conversation_id": conversation_id or "",
@@ -2375,6 +2810,7 @@ def read_last_assistant_message(transcript_path: str) -> tuple[str, int]:
 
 __all__ = [
     "DEFAULT_SETTINGS",
+    "BINARY_EXEC_EXTS",
     "EXECUTABLE_EXTS",
     "PREVIEWABLE_EXTS",
     "get_plugin_root",
@@ -2385,6 +2821,7 @@ __all__ = [
     "save_settings",
     "load_metrics",
     "increment_metric",
+    "record_audit_event",
     "reset_metrics",
     "load_turn_state",
     "save_turn_state",

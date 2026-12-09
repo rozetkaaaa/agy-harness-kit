@@ -12,6 +12,7 @@
     "zod": "^4.2.0"
   },
   "devDependencies": {
+    "@phosphor-icons/core": "^2.1.1",
     "esbuild": "^0.28.2"
   }
 }
