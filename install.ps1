@@ -74,12 +74,13 @@ if (-not (Test-Path -LiteralPath (Join-Path $SourceDir "plugin.json"))) {
 }
 
 $DefaultTarget = Join-Path (Join-Path (Join-Path (Join-Path $HOME ".gemini") "config") "plugins") "agy-harness-kit"
-$IsCustomTarget = -not [string]::IsNullOrWhiteSpace($TargetDir)
-if (-not $IsCustomTarget) {
+$DefaultFull = [System.IO.Path]::GetFullPath($DefaultTarget)
+if ([string]::IsNullOrWhiteSpace($TargetDir)) {
     $TargetDir = $DefaultTarget
 }
 
 $TargetFull = [System.IO.Path]::GetFullPath($TargetDir)
+$IsCustomTarget = -not $TargetFull.TrimEnd('\', '/').Equals($DefaultFull.TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)
 if ($TargetFull.TrimEnd('\', '/').Equals($SourceDir.TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "TargetDir cannot be the same directory as the installer source ($SourceDir)."
 }

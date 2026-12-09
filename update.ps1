@@ -274,7 +274,8 @@ function Invoke-AgyHarnessUpdater {
                         $ShaUrl = [string]$ShaAsset.browser_download_url
                         Assert-AllowedGitHubUrl -Url $ShaUrl
                         $ShaResp = Invoke-WebRequest -Uri $ShaUrl -Headers @{ "User-Agent" = $UserAgent } -TimeoutSec 15 -UseBasicParsing
-                        $ExpectedSha256 = Parse-ChecksumFromText -Text ([string]$ShaResp.Content) -ExpectedName $ZipFilename
+                        $ShaText = if ($ShaResp.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($ShaResp.Content) } else { [string]$ShaResp.Content }
+                        $ExpectedSha256 = Parse-ChecksumFromText -Text $ShaText -ExpectedName $ZipFilename
                     } catch {
                     }
                 }
@@ -410,8 +411,10 @@ function Invoke-AgyHarnessUpdater {
         }
 
         Write-Host "  [RUN] Installing from $StagedRoot ..." -ForegroundColor Cyan
-        $InstallParams = @{
-            TargetDir = $TargetFull
+        $InstallParams = @{}
+        $DefaultFull = [System.IO.Path]::GetFullPath($DefaultTarget).TrimEnd('\', '/')
+        if (-not $TargetFull.TrimEnd('\', '/').Equals($DefaultFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $InstallParams["TargetDir"] = $TargetFull
         }
         if (-not [string]::IsNullOrWhiteSpace($DataFull)) {
             $InstallParams["DataDir"] = $DataFull
