@@ -2,11 +2,11 @@
   "schema_version": 1,
   "version": "2.1.0",
   "tag": "v2.1.0",
-  "released_at": "2026-12-09T01:38:32Z",
+  "released_at": "2026-12-09T01:51:34Z",
   "repo": "rozetkaaaa/agy-harness-kit",
   "zip_filename": "agy-harness-kit-v2.1.0-portable.zip",
   "zip_url": "https://github.com/rozetkaaaa/agy-harness-kit/releases/download/v2.1.0/agy-harness-kit-v2.1.0-portable.zip",
-  "sha256": "1c7076184cbc0b0ebc8536d4f4e7dd2bfdd5a3005dca5a953db1291be32b1c77",
-  "size_bytes": 431745,
+  "sha256": "7c696a9ae12b914e0849ea6b9c8c57e2a60c35de30d868c411490e0197028a9a",
+  "size_bytes": 433427,
   "changelog": "Antigravity Harness Kit v2.1.0: Bidirectional epistemic calibration harness with live telemetry, seamless single-source embedded Windows File Deck cards, Antigravity Clone-safe locking, and GitHub auto-updates."
 }

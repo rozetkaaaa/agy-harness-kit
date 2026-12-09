@@ -405,22 +405,148 @@ function Invoke-AgyHarnessUpdater {
             throw "Downloaded archive does not contain plugin.json."
         }
         $StagedRoot = $PluginManifest.Directory.FullName
-        $InstallerScript = Join-Path $StagedRoot "install.ps1"
-        if (-not (Test-Path -LiteralPath $InstallerScript)) {
-            throw "Downloaded archive does not contain install.ps1."
+
+        # Install directly in-process without invoking extracted .ps1 files from disk,
+        # so `irm ... | iex` works cleanly even under default Windows Restricted ExecutionPolicy.
+        $DefaultFull = [System.IO.Path]::GetFullPath($DefaultTarget)
+        $IsCustomTarget = -not $TargetFull.TrimEnd('\', '/').Equals($DefaultFull.TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)
+
+        $ResolvedDataDir = $DataFull
+        if ([string]::IsNullOrWhiteSpace($ResolvedDataDir)) {
+            if (-not $IsCustomTarget) {
+                $EnvPluginData = $env:PLUGIN_DATA
+                $EnvAppData = $env:ANTIGRAVITY_APP_DATA_DIR
+                $AgyAppDir = Join-Path (Join-Path $HOME ".gemini") "antigravity"
+                if ((-not [string]::IsNullOrWhiteSpace($EnvPluginData)) -and ($EnvPluginData -notlike "*`${*") -and ($EnvPluginData -notlike "*%PLUGIN_*")) {
+                    $ResolvedDataDir = $EnvPluginData
+                } elseif ((-not [string]::IsNullOrWhiteSpace($EnvAppData)) -and ($EnvAppData -notlike "*`${*")) {
+                    $ResolvedDataDir = Join-Path (Join-Path $EnvAppData "plugin_data") "agy-harness-kit"
+                } elseif (Test-Path -LiteralPath $AgyAppDir) {
+                    $ResolvedDataDir = Join-Path (Join-Path $AgyAppDir "plugin_data") "agy-harness-kit"
+                } else {
+                    $ResolvedDataDir = Join-Path (Join-Path (Join-Path (Join-Path $HOME ".gemini") "config") "plugin-data") "agy-harness-kit"
+                }
+            } else {
+                $ParentDir = Split-Path -Parent $TargetFull
+                $ParentLeaf = Split-Path -Leaf $ParentDir
+                if ($ParentLeaf -ieq "plugins") {
+                    $ConfigRoot = Split-Path -Parent $ParentDir
+                    $ResolvedDataDir = Join-Path (Join-Path $ConfigRoot "plugin-data") "agy-harness-kit"
+                } else {
+                    $ResolvedDataDir = Join-Path (Join-Path $ParentDir "plugin-data") "agy-harness-kit"
+                }
+            }
+        }
+        $ResolvedDataFull = [System.IO.Path]::GetFullPath($ResolvedDataDir)
+
+        $InstalledVersionText = $LatestVersion
+        try {
+            $StagedMeta = Get-Content -LiteralPath $PluginManifest.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($StagedMeta -and $StagedMeta.version) {
+                $InstalledVersionText = [string]$StagedMeta.version
+            }
+        } catch {
         }
 
-        Write-Host "  [RUN] Installing from $StagedRoot ..." -ForegroundColor Cyan
-        $InstallParams = @{}
-        $DefaultFull = [System.IO.Path]::GetFullPath($DefaultTarget).TrimEnd('\', '/')
-        if (-not $TargetFull.TrimEnd('\', '/').Equals($DefaultFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-            $InstallParams["TargetDir"] = $TargetFull
+        Write-Host "  [RUN] Installing v$InstalledVersionText into $TargetFull ..." -ForegroundColor Cyan
+        Write-Host "  Data   : $ResolvedDataFull"
+
+        $ExcludedDirs = @(
+            ".git", ".github", "node_modules", "__pycache__", ".venv", "venv",
+            ".pytest_cache", ".mypy_cache", ".ruff_cache", ".vscode", ".idea",
+            "turn_state", "plugin-data", "plugin_data", "backups", "screenshots"
+        )
+        $ExcludedFiles = @(
+            "recent_files.json", "metrics.json", "settings.json", "update_state.json",
+            "config.json", "release_manifest.json", "SHA256SUMS.txt",
+            ".env", ".coverage", ".DS_Store", "Thumbs.db", "package-lock.json"
+        )
+        $ExcludedExts = @(".pyc", ".pyo", ".pyd", ".log", ".tmp", ".lock", ".bak", ".pem", ".key", ".zip", ".sha256")
+
+        if (-not (Test-Path -LiteralPath $TargetFull)) {
+            New-Item -ItemType Directory -Path $TargetFull -Force | Out-Null
         }
-        if (-not [string]::IsNullOrWhiteSpace($DataFull)) {
-            $InstallParams["DataDir"] = $DataFull
+
+        $CopiedCount = 0
+        $Stack = New-Object System.Collections.Generic.Stack[string]
+        $Stack.Push($StagedRoot)
+        while ($Stack.Count -gt 0) {
+            $Current = $Stack.Pop()
+            $RelCurrent = ""
+            if ($Current.Length -gt $StagedRoot.Length) {
+                $RelCurrent = $Current.Substring($StagedRoot.Length).TrimStart('\', '/')
+            }
+            foreach ($DirInfo in (Get-ChildItem -LiteralPath $Current -Directory -Force -ErrorAction SilentlyContinue)) {
+                if ($ExcludedDirs -contains $DirInfo.Name) { continue }
+                $Stack.Push($DirInfo.FullName)
+            }
+            foreach ($FileInfo in (Get-ChildItem -LiteralPath $Current -File -Force -ErrorAction SilentlyContinue)) {
+                $NameLower = $FileInfo.Name.ToLowerInvariant()
+                if (($ExcludedFiles -contains $FileInfo.Name) -or ($ExcludedFiles -contains $NameLower)) { continue }
+                if ($NameLower.StartsWith(".env.")) { continue }
+                if ($ExcludedExts -contains $FileInfo.Extension.ToLowerInvariant()) { continue }
+
+                $DestDir = if ([string]::IsNullOrEmpty($RelCurrent)) { $TargetFull } else { Join-Path $TargetFull $RelCurrent }
+                if (-not (Test-Path -LiteralPath $DestDir)) {
+                    New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+                }
+                Copy-Item -LiteralPath $FileInfo.FullName -Destination (Join-Path $DestDir $FileInfo.Name) -Force
+                $CopiedCount++
+            }
         }
-        & $InstallerScript @InstallParams
-        $InstallCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        Write-Host "  [OK] Copied $CopiedCount clean plugin file(s)." -ForegroundColor Green
+
+        $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        $PresetFile = Join-Path (Join-Path $TargetFull "defaults") "settings.preset.json"
+        $SettingsFile = Join-Path $ResolvedDataFull "settings.json"
+        if (-not (Test-Path -LiteralPath $ResolvedDataFull)) {
+            New-Item -ItemType Directory -Path $ResolvedDataFull -Force | Out-Null
+        }
+        if (Test-Path -LiteralPath $PresetFile) {
+            if (-not (Test-Path -LiteralPath $SettingsFile)) {
+                $PresetText = [System.IO.File]::ReadAllText($PresetFile, $Utf8NoBom)
+                [System.IO.File]::WriteAllText($SettingsFile, $PresetText, $Utf8NoBom)
+                Write-Host "  [OK] Seeded initial settings.json from preset -> $SettingsFile." -ForegroundColor Green
+            } else {
+                Write-Host "  [INFO] Preserved existing $SettingsFile." -ForegroundColor Yellow
+            }
+        }
+
+        if ($null -eq $PyExe) {
+            Write-Warning "Python 3.9+ was not found on PATH. Install Python 3.10+ for hooks and the MCP server."
+        } else {
+            Write-Host "  [OK] Verified Python 3.9+: $PyExe $($PyArgs -join ' ')" -ForegroundColor Green
+            $InstalledMcp = Join-Path $TargetFull "mcp_config.json"
+            if (($PyExe -ne "python") -and (Test-Path -LiteralPath $InstalledMcp)) {
+                $PatchArgs = @()
+                $PatchArgs += $PyArgs
+                $PatchArgs += @(
+                    "-S", "-c",
+                    "import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); d = json.loads(p.read_text(encoding='utf-8')); h = d.get('mcpServers', {}).get('harness'); h['command'] = sys.argv[2]; extra = sys.argv[3:]; h['args'] = extra + [a for a in h.get('args', []) if a not in extra]; p.write_text(json.dumps(d, indent=2) + '\n', encoding='utf-8')",
+                    $InstalledMcp, $PyExe
+                )
+                $PatchArgs += $PyArgs
+                & $PyExe @PatchArgs
+                Write-Host "  [OK] Adapted installed mcp_config.json command -> $PyExe $($PyArgs -join ' ')" -ForegroundColor Green
+            }
+
+            $VerifyScript = Join-Path (Join-Path $TargetFull "scripts") "verify_plugin.py"
+            if (Test-Path -LiteralPath $VerifyScript) {
+                Write-Host "  [RUN] Verifying installed plugin..." -ForegroundColor Cyan
+                $VerifyArgs = @()
+                $VerifyArgs += $PyArgs
+                $VerifyArgs += @("-S", $VerifyScript, "--plugin-root", $TargetFull, "--skip-tests")
+                & $PyExe @VerifyArgs
+                $InstallCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+                if ($InstallCode -ne 0) {
+                    throw "Plugin verification failed (exit code $InstallCode)."
+                }
+            }
+        }
+
+        Write-Host ""
+        Write-Host "Update complete (Antigravity Harness Kit v$InstalledVersionText)!" -ForegroundColor Green
+        Write-Host "  Restart MCP server in Antigravity (or reopen Harness Kit) to load the updated UI."
     } finally {
         if (Test-Path -LiteralPath $TempRoot) {
             Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
