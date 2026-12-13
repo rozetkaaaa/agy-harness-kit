@@ -168,6 +168,10 @@ def _create_fake_plugin_tree(
         f"<!doctype html><html><body>v{version}<script></script><svg></svg></body></html>\n",
         encoding="utf-8",
     )
+    (root / "ui" / "dist" / "harness_card.html").write_text(
+        f"<!doctype html><html><body>card v{version}<script></script><svg></svg></body></html>\n",
+        encoding="utf-8",
+    )
     (root / "scripts" / "verify_plugin.py").write_text(
         _stub_verify_script(
             should_pass=verify_should_pass,
@@ -711,6 +715,10 @@ class TestEndToEndApplyAndRollback(unittest.TestCase):
             self.assertEqual(updater._read_installed_version(root), "2.2.0")
             self.assertTrue((root / "scripts" / "new_feature.py").is_file())
             self.assertFalse((root / "scripts" / "old_stale_file.py").exists())
+            self.assertIn(
+                "card v2.2.0",
+                (root / "ui" / "dist" / "harness_card.html").read_text(encoding="utf-8"),
+            )
 
             # Verify adapted `py -3` preserved while new env flag from v2.2.0 kept
             live_mcp = json.loads((root / "mcp_config.json").read_text(encoding="utf-8"))
@@ -744,6 +752,10 @@ class TestEndToEndApplyAndRollback(unittest.TestCase):
             self.assertEqual(updater._read_installed_version(root), "2.0.0")
             self.assertTrue((root / "scripts" / "old_stale_file.py").is_file())
             self.assertFalse((root / "scripts" / "new_feature.py").exists())
+            self.assertIn(
+                "card v2.0.0",
+                (root / "ui" / "dist" / "harness_card.html").read_text(encoding="utf-8"),
+            )
             self.assertTrue((root / "ui" / "node_modules" / "esbuild" / "marker.txt").is_file())
             self.assertEqual((data / "settings.json").read_text(encoding="utf-8"), settings_raw)
 

@@ -222,18 +222,64 @@ const state = {
   lastSyncAt: 0,
 };
 
+let lastConfirmedSettings = { ...DEFAULT_SETTINGS };
+let latestHostContext = null;
+
+// Lifecycle, pointer-guard, action-queue, lock, and resize controller state
+let isCleanedUp = false;
+let pointerDownActive = false;
+let deferredRefreshOpts = null;
+let pointerSafetyTimer = null;
+let pointerReleaseTimer = null;
+let focusRefreshTimer = null;
+let heartbeatTimer = null;
+let fallbackTimer = null;
+let cardStatusTimer = null;
+let resizeObserver = null;
+let resizeRafId = null;
+let lastSentWidth = -1;
+let lastSentHeight = -1;
+
+const managedListeners = [];
+const activeTimeouts = new Set();
+const preConnectQueue = new Map();
+const inFlightActionKeys = new Set();
+
+function addManagedListener(target, type, handler, options) {
+  if (!target || typeof target.addEventListener !== 'function') return;
+  target.addEventListener(type, handler, options);
+  managedListeners.push({ target, type, handler, options });
+}
+
+function scheduleTimeout(fn, ms) {
+  const id = window.setTimeout(() => {
+    activeTimeouts.delete(id);
+    if (!isCleanedUp) fn();
+  }, ms);
+  activeTimeouts.add(id);
+  return id;
+}
+
+function cancelManagedTimeout(id) {
+  if (id === null || id === undefined) return;
+  window.clearTimeout(id);
+  activeTimeouts.delete(id);
+}
+
 const dom = {
   appRoot: document.getElementById('appRoot'),
 
   // Embed surface
   embedSurface: document.getElementById('embedSurface'),
   embedFileSlot: document.getElementById('embedFileSlot'),
+  cardStatusBarSlot: document.getElementById('cardStatusBarSlot'),
 
   // Inline surface
   inlineSurface: document.getElementById('inlineSurface'),
   inlineTitle: document.getElementById('inlineTitle'),
   inlineCountBadge: document.getElementById('inlineCountBadge'),
   inlineFileList: document.getElementById('inlineFileList'),
+  inlineStatusBarSlot: document.getElementById('inlineStatusBarSlot'),
   btnExpandStudio: document.getElementById('btnExpandStudio'),
 
   // Studio header & update banner
@@ -421,7 +467,55 @@ function isExecutableItem(item) {
 function isUncPath(rawPath) {
   if (!rawPath || typeof rawPath !== 'string') return false;
   const trimmed = rawPath.trim();
-  return trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+  return (
+    trimmed.startsWith('\\\\') ||
+    trimmed.startsWith('//') ||
+    /^file:\/\/[^/]/i.test(trimmed) ||
+    /^file:\/\/\/\//i.test(trimmed)
+  );
+}
+
+function buildFileUriFromPath(rawPath) {
+  if (!rawPath || typeof rawPath !== 'string') return '';
+  let trimmed = rawPath.trim();
+  if (!trimmed) return '';
+  if (/^file:\/\/\/[^/]/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^\\\\\?\\[a-zA-Z]:/.test(trimmed)) {
+    trimmed = trimmed.slice(4);
+  }
+  if (isUncPath(trimmed) || /^\\\\\?\\unc\\/i.test(trimmed)) {
+    return '';
+  }
+  const posix = trimmed.replace(/\\/g, '/');
+  const driveMatch = posix.match(/^([a-zA-Z]:)(\/.*)?$/);
+  if (driveMatch) {
+    const drive = driveMatch[1].toUpperCase();
+    const rest = driveMatch[2] || '/';
+    const encodedRest = rest
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    return `file:///${drive}${encodedRest}`;
+  }
+  if (posix.startsWith('/')) {
+    const encoded = posix
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    return `file://${encoded}`;
+  }
+  return '';
+}
+
+function resolvePreviewFileUri(item) {
+  const rawUri = typeof item?.file_uri === 'string' ? item.file_uri.trim() : '';
+  if (rawUri && /^file:\/\/\/[^/]/i.test(rawUri)) {
+    return rawUri;
+  }
+  const fallback = buildFileUriFromPath(item?.path || '');
+  return /^file:\/\/\/[^/]/i.test(fallback) ? fallback : '';
 }
 
 function truncateMiddlePath(rawPath, maxLen = 46) {
@@ -519,39 +613,226 @@ function humanizeSignal(sig) {
   return sig.trim().replace(/^(ru|en)_/i, '').replace(/_/g, ' ');
 }
 
-function showToast(message, tone = 'info', durationMs = 2800) {
-  if (!message || !dom.toastRegion) return;
+function getActiveCardStatusSlot() {
+  if (state.surfaceMode === 'embed') return dom.cardStatusBarSlot;
+  if (state.surfaceMode === 'inline') return dom.inlineStatusBarSlot;
+  return null;
+}
+
+function clearCardStatusBar() {
+  if (cardStatusTimer !== null) {
+    window.clearTimeout(cardStatusTimer);
+    cardStatusTimer = null;
+  }
+  let changed = false;
+  for (const slot of [dom.cardStatusBarSlot, dom.inlineStatusBarSlot]) {
+    if (!slot) continue;
+    if (slot.childNodes.length > 0 || !slot.classList.contains('hidden')) {
+      slot.replaceChildren();
+      slot.classList.add('hidden');
+      changed = true;
+    }
+  }
+  if (changed) {
+    requestSizeSync();
+  }
+}
+
+function showCardStatusBar(message, tone = 'info', durationMs = 0, opts = {}) {
+  const slot = getActiveCardStatusSlot();
+  if (!message || !slot || isCleanedUp) return;
+
+  if (cardStatusTimer !== null) {
+    window.clearTimeout(cardStatusTimer);
+    cardStatusTimer = null;
+  }
+
+  // Ensure inactive slot stays empty.
+  const otherSlot =
+    slot === dom.cardStatusBarSlot ? dom.inlineStatusBarSlot : dom.cardStatusBarSlot;
+  if (otherSlot && otherSlot.childNodes.length > 0) {
+    otherSlot.replaceChildren();
+    otherSlot.classList.add('hidden');
+  }
+
   const iconName =
     tone === 'success'
       ? 'check'
       : tone === 'warning' || tone === 'danger'
         ? 'alert-triangle'
         : 'shield-check';
-  const toast = el('div', { className: 'toast', dataset: { tone } }, [
-    createIcon(iconName, 14),
-    el('span', { text: message }),
-  ]);
+  const role = tone === 'danger' || tone === 'warning' ? 'alert' : 'status';
+
+  const actionNodes = [];
+  if (opts && opts.actionLabel && typeof opts.onAction === 'function') {
+    actionNodes.push(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-xs card-status-action',
+        text: opts.actionLabel,
+        onClick: (ev) => {
+          ev.stopPropagation();
+          opts.onAction();
+        },
+      })
+    );
+  }
+  actionNodes.push(
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'icon-btn card-status-close',
+        title: 'Скрыть',
+        'aria-label': 'Скрыть уведомление',
+        onClick: (ev) => {
+          ev.stopPropagation();
+          clearCardStatusBar();
+        },
+      },
+      [createIcon('x', 12)]
+    )
+  );
+
+  const bar = el(
+    'div',
+    {
+      className: 'card-status-bar',
+      role,
+      dataset: { tone },
+    },
+    [
+      el('div', { className: 'card-status-left' }, [
+        createIcon(iconName, 14),
+        el('span', { className: 'card-status-text', text: message }),
+      ]),
+      el('div', { className: 'card-status-actions' }, actionNodes),
+    ]
+  );
+
+  slot.replaceChildren(bar);
+  slot.classList.remove('hidden');
+  requestSizeSync();
+
+  const effectiveDuration =
+    durationMs > 0
+      ? durationMs
+      : tone === 'warning' || tone === 'danger'
+        ? 5000
+        : 2600;
+  cardStatusTimer = window.setTimeout(() => {
+    cardStatusTimer = null;
+    clearCardStatusBar();
+  }, effectiveDuration);
+}
+
+function showToast(message, tone = 'info', durationMs = 2800, opts = {}) {
+  if (!message || isCleanedUp) return;
+  if (state.surfaceMode !== 'studio') {
+    showCardStatusBar(message, tone, durationMs, opts);
+    return;
+  }
+  if (!dom.toastRegion) return;
+  const iconName =
+    tone === 'success'
+      ? 'check'
+      : tone === 'warning' || tone === 'danger'
+        ? 'alert-triangle'
+        : 'shield-check';
+  const toastChildren = [createIcon(iconName, 14), el('span', { text: message })];
+  let toast = null;
+  if (opts && opts.actionLabel && typeof opts.onAction === 'function') {
+    toastChildren.push(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-xs',
+        text: opts.actionLabel,
+        onClick: (ev) => {
+          ev.stopPropagation();
+          if (toast && toast.parentNode) toast.parentNode.removeChild(toast);
+          opts.onAction();
+        },
+      })
+    );
+  }
+  toast = el('div', { className: 'toast', dataset: { tone } }, toastChildren);
   dom.toastRegion.appendChild(toast);
   while (dom.toastRegion.children.length > 3) {
     dom.toastRegion.removeChild(dom.toastRegion.firstChild);
   }
-  window.setTimeout(() => {
-    if (toast.parentNode) toast.parentNode.removeChild(toast);
+  scheduleTimeout(() => {
+    if (toast && toast.parentNode) toast.parentNode.removeChild(toast);
   }, durationMs);
+}
+
+function setButtonBusy(buttonEl, busy) {
+  if (!buttonEl) return;
+  buttonEl.classList.toggle('is-busy', Boolean(busy));
+  if (busy) {
+    buttonEl.setAttribute('aria-busy', 'true');
+    buttonEl.disabled = true;
+  } else {
+    buttonEl.removeAttribute('aria-busy');
+    buttonEl.disabled = false;
+  }
 }
 
 function flashButtonCheck(buttonEl, originalIconName, durationMs = 1400) {
   if (!buttonEl) return;
   const svg = buttonEl.querySelector('svg');
   if (buttonEl._checkTimer) {
-    window.clearTimeout(buttonEl._checkTimer);
+    cancelManagedTimeout(buttonEl._checkTimer);
   }
   buttonEl.classList.add('is-done');
   if (svg && originalIconName) setIconUse(svg, 'check');
-  buttonEl._checkTimer = window.setTimeout(() => {
+  buttonEl._checkTimer = scheduleTimeout(() => {
     buttonEl.classList.remove('is-done');
     if (svg && originalIconName) setIconUse(svg, originalIconName);
     buttonEl._checkTimer = null;
+  }, durationMs);
+}
+
+function flashPrimaryButtonDone(buttonEl, originalIconName, doneLabel, durationMs = 1800) {
+  if (!buttonEl) return;
+  const svg = buttonEl.querySelector('svg');
+  const labelSpan = buttonEl.querySelector('span');
+  if (buttonEl._origLabel === undefined && labelSpan) {
+    buttonEl._origLabel = labelSpan.textContent;
+  }
+  if (!buttonEl._origIcon && originalIconName) {
+    buttonEl._origIcon = originalIconName;
+  }
+  if (buttonEl._checkTimer) {
+    cancelManagedTimeout(buttonEl._checkTimer);
+  } else {
+    const rect = buttonEl.getBoundingClientRect();
+    if (rect.width > 0) {
+      buttonEl.style.minWidth = `${Math.ceil(rect.width)}px`;
+    }
+  }
+  buttonEl.classList.add('is-done');
+  if (svg) setIconUse(svg, 'check');
+  if (labelSpan && doneLabel) labelSpan.textContent = doneLabel;
+  buttonEl._checkTimer = scheduleTimeout(() => {
+    buttonEl.classList.remove('is-done');
+    if (svg && buttonEl._origIcon) setIconUse(svg, buttonEl._origIcon);
+    if (labelSpan && buttonEl._origLabel !== undefined) {
+      labelSpan.textContent = buttonEl._origLabel;
+    }
+    buttonEl.style.minWidth = '';
+    buttonEl._checkTimer = null;
+  }, durationMs);
+}
+
+function flashPathCopied(pathEl, durationMs = 1400) {
+  if (!pathEl) return;
+  if (pathEl._copiedTimer) {
+    cancelManagedTimeout(pathEl._copiedTimer);
+  }
+  pathEl.classList.add('is-copied');
+  pathEl._copiedTimer = scheduleTimeout(() => {
+    pathEl.classList.remove('is-copied');
+    pathEl._copiedTimer = null;
   }, durationMs);
 }
 
@@ -560,8 +841,40 @@ function setLoading(isLoading, text = 'Синхронизация состоян
   if (dom.loadingBanner) dom.loadingBanner.classList.toggle('hidden', !isLoading);
 }
 
+function mergeHostContext(ctx) {
+  if (!ctx || typeof ctx !== 'object') return;
+  latestHostContext = {
+    ...(latestHostContext || {}),
+    ...ctx,
+    styles: ctx.styles
+      ? {
+          ...(latestHostContext?.styles || {}),
+          ...ctx.styles,
+          variables: {
+            ...(latestHostContext?.styles?.variables || {}),
+            ...(ctx.styles.variables || {}),
+          },
+        }
+      : latestHostContext?.styles,
+  };
+}
+
+function getEffectiveHostContext() {
+  const sdkCtx = typeof app.getHostContext === 'function' ? app.getHostContext() : null;
+  if (sdkCtx && typeof sdkCtx === 'object') {
+    mergeHostContext(sdkCtx);
+  }
+  return latestHostContext;
+}
+
+function isInlineDisplayMode() {
+  const ctx = getEffectiveHostContext();
+  return ctx?.displayMode === 'inline';
+}
+
 function applyHostTheme(ctx) {
   if (!ctx) return;
+  mergeHostContext(ctx);
   try {
     if (ctx.theme) {
       document.documentElement.setAttribute('data-theme', ctx.theme);
@@ -573,6 +886,7 @@ function applyHostTheme(ctx) {
   } catch {
     // Theme helpers are best-effort; CSS fallbacks always preserve WCAG AA contrast.
   }
+  syncResizeObserverAttachment();
 }
 
 function extractPayload(result) {
@@ -628,8 +942,140 @@ function extractUpdateStatus(data) {
   return null;
 }
 
-// Instantiate MCP App and register ALL lifecycle handlers BEFORE app.connect().
-const app = new App({ name: 'Antigravity Harness Kit', version: APP_VERSION }, {});
+// Instantiate MCP App with autoResize disabled (controlled deterministic resize below).
+// Register ALL lifecycle handlers BEFORE app.connect().
+const app = new App(
+  { name: 'Antigravity Harness Kit', version: APP_VERSION },
+  {},
+  { autoResize: false }
+);
+
+function detachResizeObserver() {
+  if (resizeObserver) {
+    try {
+      resizeObserver.disconnect();
+    } catch {
+      // Ignore disconnect errors.
+    }
+    resizeObserver = null;
+  }
+}
+
+function syncResizeObserverAttachment() {
+  if (isCleanedUp || !state.connected || !state.hydrated || !isInlineDisplayMode()) {
+    detachResizeObserver();
+    if (!isInlineDisplayMode()) {
+      lastSentWidth = -1;
+      lastSentHeight = -1;
+    }
+    return;
+  }
+  if (!resizeObserver && typeof ResizeObserver === 'function' && dom.appRoot) {
+    resizeObserver = new ResizeObserver(() => {
+      requestSizeSync();
+    });
+    resizeObserver.observe(dom.appRoot);
+  }
+}
+
+function requestSizeSync() {
+  if (isCleanedUp || !state.connected || !state.hydrated) return;
+  if (!isInlineDisplayMode()) return;
+  if (resizeRafId !== null) return;
+  resizeRafId = window.requestAnimationFrame(() => {
+    resizeRafId = null;
+    if (isCleanedUp || !state.connected || !state.hydrated || !isInlineDisplayMode()) return;
+    const target = dom.appRoot || document.body;
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    const height = Math.ceil(rect.height);
+    const width = Math.ceil(window.innerWidth || rect.width || 0);
+    if (height <= 0) return;
+    if (Math.abs(height - lastSentHeight) < 1 && width === lastSentWidth) return;
+    lastSentWidth = width;
+    lastSentHeight = height;
+    if (typeof app.sendSizeChanged === 'function') {
+      Promise.resolve(app.sendSizeChanged({ width, height })).catch(() => {});
+    }
+  });
+}
+
+function enqueuePreConnectAction(dedupKey, fn, triggerBtn = null) {
+  if (isCleanedUp) return;
+  if (state.connected) {
+    fn();
+    return;
+  }
+  const existing = preConnectQueue.get(dedupKey);
+  if (existing?.btn && existing.btn !== triggerBtn) {
+    setButtonBusy(existing.btn, false);
+  }
+  if (triggerBtn) {
+    setButtonBusy(triggerBtn, true);
+  }
+  preConnectQueue.set(dedupKey, { fn, btn: triggerBtn });
+}
+
+async function drainPreConnectQueue() {
+  if (isCleanedUp || !state.connected || preConnectQueue.size === 0) return;
+  const entries = Array.from(preConnectQueue.values());
+  preConnectQueue.clear();
+  for (const entry of entries) {
+    if (isCleanedUp) break;
+    if (entry.btn) {
+      setButtonBusy(entry.btn, false);
+    }
+    try {
+      await entry.fn();
+    } catch {
+      // Individual action handlers already report user-facing errors.
+    }
+  }
+}
+
+function releasePreConnectQueueOnError() {
+  for (const entry of preConnectQueue.values()) {
+    if (entry.btn) {
+      setButtonBusy(entry.btn, false);
+    }
+  }
+  preConnectQueue.clear();
+}
+
+function reconcileKeyedChildren(container, entries) {
+  if (!container) return;
+  const existingByKey = new Map();
+  for (const child of Array.from(container.children)) {
+    const k = child.dataset?.key;
+    if (k && !existingByKey.has(k)) {
+      existingByKey.set(k, child);
+    }
+  }
+  const nextKeys = new Set(entries.map((entry) => entry.key));
+  for (const child of Array.from(container.children)) {
+    const k = child.dataset?.key;
+    if (!k || !nextKeys.has(k)) {
+      container.removeChild(child);
+    }
+  }
+  let idx = 0;
+  for (const entry of entries) {
+    let node = existingByKey.get(entry.key);
+    if (node) {
+      if (typeof entry.update === 'function') {
+        entry.update(node);
+      }
+    } else {
+      node = entry.create();
+      node.dataset.key = entry.key;
+    }
+    const currentAtIdx = container.children[idx] || null;
+    if (currentAtIdx !== node) {
+      container.insertBefore(node, currentAtIdx);
+    }
+    idx += 1;
+  }
+}
 
 async function callServerTool(name, args = {}) {
   if (!state.connected) {
@@ -679,15 +1125,28 @@ function inferSurfaceMode(payload) {
 }
 
 function applyStatePayload(payload, { fromToolResult = false } = {}) {
-  if (!payload || typeof payload !== 'object') return;
+  if (!payload || typeof payload !== 'object' || isCleanedUp) return;
+  const prevSurface = state.surfaceMode;
   state.hydrated = true;
   state.lastSyncAt = Date.now();
+  if (fallbackTimer !== null) {
+    window.clearTimeout(fallbackTimer);
+    fallbackTimer = null;
+  }
 
   if (typeof payload.version === 'string' && payload.version.trim()) {
     state.version = payload.version.trim();
   }
   if (payload.settings && typeof payload.settings === 'object') {
-    state.settings = { ...DEFAULT_SETTINGS, ...payload.settings };
+    const merged = { ...DEFAULT_SETTINGS, ...lastConfirmedSettings, ...payload.settings };
+    lastConfirmedSettings = merged;
+    const nextSettings = { ...merged };
+    for (const savingKey of state.savingKeys) {
+      if (savingKey in state.settings) {
+        nextSettings[savingKey] = state.settings[savingKey];
+      }
+    }
+    state.settings = nextSettings;
   }
   if (payload.metrics && typeof payload.metrics === 'object') {
     state.metrics = {
@@ -779,16 +1238,24 @@ function applyStatePayload(payload, { fromToolResult = false } = {}) {
     });
   }
 
+  if (prevSurface !== state.surfaceMode) {
+    clearCardStatusBar();
+  }
+
   renderAll();
+  syncResizeObserverAttachment();
+  requestSizeSync();
 }
 
 function expandToStudio(targetTab = 'files') {
   state.surfaceMode = 'studio';
   state.pendingInlineExecKey = '';
+  clearCardStatusBar();
   if (['toggles', 'files', 'audit'].includes(targetTab)) {
     state.activeTab = targetTab;
   }
   renderAll();
+  requestSizeSync();
   if (state.connected) {
     if (!state.health) {
       refreshState({ includeHealth: true, silent: true });
@@ -802,6 +1269,7 @@ function switchTab(tabId) {
   if (!['toggles', 'files', 'audit'].includes(tabId)) return;
   state.activeTab = tabId;
   renderTabs();
+  requestSizeSync();
   if (!state.connected) return;
   if (tabId === 'audit' && !state.health && !state.healthLoading) {
     refreshState({ includeHealth: true, silent: true });
@@ -810,15 +1278,45 @@ function switchTab(tabId) {
   maybeAutoRefresh('tab', { includeHealth: tabId === 'audit', minAgeMs: 3000 });
 }
 
-function maybeAutoRefresh(_reason, { includeHealth = false, minAgeMs = 3000 } = {}) {
-  if (!state.connected || state.refreshInFlight) return;
+function deferRefresh(reason, opts = {}) {
+  const prev = deferredRefreshOpts;
+  deferredRefreshOpts = {
+    reason,
+    opts: {
+      includeHealth: Boolean(prev?.opts?.includeHealth || opts.includeHealth),
+      minAgeMs: Math.min(
+        prev?.opts?.minAgeMs ?? (opts.minAgeMs ?? 3000),
+        opts.minAgeMs ?? 3000
+      ),
+    },
+  };
+}
+
+function maybeAutoRefresh(reason, { includeHealth = false, minAgeMs = 3000 } = {}) {
+  if (isCleanedUp || !state.connected || state.refreshInFlight) return;
+  if (
+    state.surfaceMode !== 'studio' &&
+    (reason === 'focus' || reason === 'visibility' || reason === 'interval')
+  ) {
+    return;
+  }
+  if (pointerDownActive) {
+    deferRefresh(reason, { includeHealth, minAgeMs });
+    return;
+  }
   const elapsed = Date.now() - state.lastSyncAt;
   if (elapsed < Math.max(3000, minAgeMs)) return;
   refreshState({ includeHealth, silent: true });
 }
 
 async function refreshState({ includeHealth = true, silent = false } = {}) {
-  if (!state.connected) return;
+  if (isCleanedUp) return;
+  if (!state.connected) {
+    if (!silent) {
+      enqueuePreConnectAction('refresh', () => refreshState({ includeHealth, silent }));
+    }
+    return;
+  }
   if (state.refreshInFlight && silent) return;
   state.refreshInFlight = true;
   if (includeHealth) state.healthLoading = true;
@@ -827,10 +1325,11 @@ async function refreshState({ includeHealth = true, silent = false } = {}) {
     const { data } = await callServerTool('app_get_state', {
       include_health: includeHealth,
     });
+    if (isCleanedUp) return;
     applyStatePayload(data, { fromToolResult: false });
     if (!silent) showToast('Данные обновлены', 'success', 1800);
   } catch (err) {
-    if (!silent) {
+    if (!silent && !isCleanedUp) {
       showToast(`Ошибка обновления: ${err.message}`, 'danger');
     }
   } finally {
@@ -841,25 +1340,46 @@ async function refreshState({ includeHealth = true, silent = false } = {}) {
 }
 
 async function updateSettingPatch(patch, label = '') {
+  if (isCleanedUp || !patch || typeof patch !== 'object') return;
   const keys = Object.keys(patch);
-  const previous = { ...state.settings };
+  if (keys.length === 0) return;
+
+  if (!state.connected) {
+    state.settings = { ...state.settings, ...patch };
+    renderAll();
+    const dedupKey = `setting:${keys.slice().sort().join(',')}`;
+    const capturedPatch = { ...patch };
+    enqueuePreConnectAction(dedupKey, () => updateSettingPatch(capturedPatch, label));
+    return;
+  }
+
+  const previous = { ...lastConfirmedSettings };
   keys.forEach((k) => state.savingKeys.add(k));
   state.settings = { ...state.settings, ...patch };
   renderAll();
 
   try {
     const { data } = await callServerTool('app_update_settings', { patch });
+    if (isCleanedUp) return;
     if (data.settings && typeof data.settings === 'object') {
-      state.settings = { ...DEFAULT_SETTINGS, ...data.settings };
+      const merged = { ...DEFAULT_SETTINGS, ...lastConfirmedSettings, ...data.settings };
+      lastConfirmedSettings = merged;
+      state.settings = { ...merged };
+    } else {
+      lastConfirmedSettings = { ...lastConfirmedSettings, ...patch };
     }
     state.lastSyncAt = Date.now();
     showToast(label ? `Сохранено: ${label}` : 'Настройки сохранены', 'success', 1800);
   } catch (err) {
-    state.settings = previous;
-    showToast(`Ошибка сохранения: ${err.message}`, 'danger');
+    if (!isCleanedUp) {
+      for (const k of keys) {
+        if (k in previous) state.settings[k] = previous[k];
+      }
+      showToast(`Ошибка сохранения: ${err.message}`, 'danger');
+    }
   } finally {
     keys.forEach((k) => state.savingKeys.delete(k));
-    renderAll();
+    if (!isCleanedUp) renderAll();
   }
 }
 
@@ -889,7 +1409,37 @@ async function copyTextFallback(text) {
   }
 }
 
-async function runFileAction(item, action, extraArgs = {}, triggerBtn = null, iconName = null) {
+const PRIMARY_DONE_LABELS = {
+  run_script: 'Запущено',
+  open_default: 'Открыто',
+  open_folder: 'Открыта',
+  edit: 'Открыто',
+};
+
+async function runFileAction(
+  item,
+  action,
+  extraArgs = {},
+  triggerBtn = null,
+  iconName = null,
+  opts = {}
+) {
+  if (isCleanedUp) return { ok: false };
+  const lockKey = `${action}:${getItemKey(item) || 'global'}`;
+  if (inFlightActionKeys.has(lockKey) || triggerBtn?.getAttribute('aria-busy') === 'true') {
+    return { ok: false, busy: true };
+  }
+  if (!state.connected) {
+    enqueuePreConnectAction(
+      `file:${lockKey}`,
+      () => runFileAction(item, action, extraArgs, triggerBtn, iconName, opts),
+      triggerBtn
+    );
+    return { ok: true, queued: true };
+  }
+
+  inFlightActionKeys.add(lockKey);
+  setButtonBusy(triggerBtn, true);
   try {
     const { data } = await callServerTool('app_file_action', {
       action,
@@ -897,6 +1447,7 @@ async function runFileAction(item, action, extraArgs = {}, triggerBtn = null, ic
       file_id: item?.id,
       ...extraArgs,
     });
+    if (isCleanedUp) return data;
 
     if (Array.isArray(data.files)) {
       state.files = data.files;
@@ -916,7 +1467,9 @@ async function runFileAction(item, action, extraArgs = {}, triggerBtn = null, ic
           .filter(Boolean);
       }
       renderFilesSurfaces();
-      renderTabs();
+      if (state.surfaceMode === 'studio') {
+        renderTabs();
+      }
     }
 
     if (data.requires_confirm) {
@@ -934,8 +1487,13 @@ async function runFileAction(item, action, extraArgs = {}, triggerBtn = null, ic
       return data;
     }
 
-    if (triggerBtn && iconName) {
-      flashButtonCheck(triggerBtn, iconName, 1400);
+    const feedbackBtn = opts.feedbackBtn || triggerBtn;
+    const feedbackIcon = opts.feedbackIcon || iconName;
+    if (feedbackBtn && feedbackBtn.classList.contains('btn-row-primary')) {
+      const doneLabel = opts.doneLabel || PRIMARY_DONE_LABELS[action] || 'Готово';
+      flashPrimaryButtonDone(feedbackBtn, feedbackIcon, doneLabel, 1800);
+    } else if (feedbackBtn && feedbackIcon) {
+      flashButtonCheck(feedbackBtn, feedbackIcon, 1400);
     }
 
     if (action === 'run_script') {
@@ -949,13 +1507,18 @@ async function runFileAction(item, action, extraArgs = {}, triggerBtn = null, ic
     }
     return data;
   } catch (err) {
-    showToast(`Ошибка: ${err.message}`, 'danger', 3600);
+    if (!isCleanedUp) {
+      showToast(`Ошибка: ${err.message}`, 'danger', 3600);
+    }
     return { ok: false, message: err.message };
+  } finally {
+    inFlightActionKeys.delete(lockKey);
+    setButtonBusy(triggerBtn, false);
   }
 }
 
 async function handleRequestExecute(item, surface, triggerBtn = null) {
-  if (!item) return;
+  if (!item || isCleanedUp) return;
   if (isUncPath(item.path)) {
     showToast('Сетевые UNC-пути заблокированы для запуска политикой безопасности', 'warning', 3600);
     return;
@@ -963,7 +1526,9 @@ async function handleRequestExecute(item, surface, triggerBtn = null) {
 
   if (state.settings.safe_script_confirm === false) {
     state.pendingInlineExecKey = '';
-    await runFileAction(item, 'run_script', { confirm_execute: true }, triggerBtn, 'play');
+    await runFileAction(item, 'run_script', { confirm_execute: true }, triggerBtn, 'play', {
+      doneLabel: 'Запущено',
+    });
     return;
   }
 
@@ -977,9 +1542,9 @@ async function handleRequestExecute(item, surface, triggerBtn = null) {
   openExecModal(item);
 }
 
-async function handleCopyPath(item, triggerBtn, { showCopyToast = false } = {}) {
+async function handleCopyPath(item, triggerBtn, { showCopyToast = false, pathEl = null } = {}) {
   const pathText = item?.path || '';
-  if (!pathText) return;
+  if (!pathText || isCleanedUp) return;
   let ok = false;
   if (state.connected) {
     try {
@@ -1000,7 +1565,10 @@ async function handleCopyPath(item, triggerBtn, { showCopyToast = false } = {}) 
 
   if (ok) {
     flashButtonCheck(triggerBtn, 'copy', 1400);
-    if (showCopyToast) {
+    if (pathEl) {
+      flashPathCopied(pathEl, 1400);
+    }
+    if (showCopyToast && state.surfaceMode === 'studio') {
       showToast('Путь скопирован в буфер обмена', 'success', 1700);
     }
   } else {
@@ -1009,49 +1577,89 @@ async function handleCopyPath(item, triggerBtn, { showCopyToast = false } = {}) 
 }
 
 async function handlePreviewFile(item, triggerBtn) {
-  if (!item?.file_uri) {
-    showToast('Отсутствует file:/// URI для предпросмотра', 'warning');
+  if (isCleanedUp || !item) return;
+  const previewUri = resolvePreviewFileUri(item);
+  if (!previewUri) {
+    showToast('Отсутствует корректный file:/// URI для предпросмотра', 'warning', 3600);
     return;
   }
+  const lockKey = `preview:${getItemKey(item) || previewUri}`;
+  if (inFlightActionKeys.has(lockKey) || triggerBtn?.getAttribute('aria-busy') === 'true') {
+    return;
+  }
+  if (!state.connected) {
+    enqueuePreConnectAction(
+      lockKey,
+      () => handlePreviewFile(item, triggerBtn),
+      triggerBtn
+    );
+    return;
+  }
+
+  inFlightActionKeys.add(lockKey);
+  setButtonBusy(triggerBtn, true);
+  const openFallbackOpts = {
+    actionLabel: 'Открыть',
+    onAction: () => {
+      clearCardStatusBar();
+      runFileAction(item, 'open_default');
+    },
+  };
   try {
     const result = await app.request(
       {
         method: 'com.google.antigravity/toggle-aux-pane',
         params: {
           tabType: 'fileView',
-          uri: item.file_uri,
+          uri: previewUri,
         },
       },
       ToggleAuxPaneResultSchema
     );
+    if (isCleanedUp) return;
     if (result && result.isError) {
       showToast(
         'Превью в боковой панели недоступно здесь — используйте «Открыть» или «Проводник».',
         'warning',
-        3400
+        5000,
+        openFallbackOpts
       );
       return;
     }
     flashButtonCheck(triggerBtn, 'eye', 1200);
   } catch (err) {
-    const isUnsupported = err?.code === -32601 || String(err?.message || '').includes('-32601');
+    if (isCleanedUp) return;
+    const errText = String(err?.message || '');
+    const isUnsupported =
+      err?.code === -32601 ||
+      errText.includes('-32601') ||
+      /method not found/i.test(errText);
     showToast(
       isUnsupported
         ? 'Хост не поддерживает встроенное превью fileView — используйте «Открыть».'
         : 'Не удалось открыть превью — откройте файл через «Открыть» или «Проводник».',
       'warning',
-      3400
+      5000,
+      openFallbackOpts
     );
+  } finally {
+    inFlightActionKeys.delete(lockKey);
+    setButtonBusy(triggerBtn, false);
   }
 }
 
 async function handleExportPreset() {
-  if (!dom.btnExportPreset) return;
-  dom.btnExportPreset.disabled = true;
+  if (!dom.btnExportPreset || isCleanedUp) return;
+  if (!state.connected) {
+    enqueuePreConnectAction('export_preset', handleExportPreset, dom.btnExportPreset);
+    return;
+  }
+  setButtonBusy(dom.btnExportPreset, true);
   try {
     const { data } = await callServerTool('app_export_preset', {
       write_to_plugin_defaults: true,
     });
+    if (isCleanedUp) return;
     if (data.ok === false) {
       showToast(data.message || 'Не удалось сохранить пресет', 'warning');
       return;
@@ -1062,23 +1670,30 @@ async function handleExportPreset() {
       dom.presetSubText.textContent = 'Сохранено в defaults/settings.preset.json';
     }
     showToast(data.message || 'Пресет сохранён для переноса на другой ПК', 'success', 2600);
-    window.setTimeout(() => {
+    scheduleTimeout(() => {
       dom.btnExportPreset?.classList.remove('btn-done');
       setIconUse(dom.exportPresetIcon, 'download');
     }, 1600);
   } catch (err) {
-    showToast(`Ошибка экспорта пресета: ${err.message}`, 'danger');
+    if (!isCleanedUp) {
+      showToast(`Ошибка экспорта пресета: ${err.message}`, 'danger');
+    }
   } finally {
-    if (dom.btnExportPreset) dom.btnExportPreset.disabled = false;
+    if (dom.btnExportPreset) setButtonBusy(dom.btnExportPreset, false);
   }
 }
 
 async function handleCheckUpdate() {
-  if (state.updateChecking) return;
+  if (state.updateChecking || isCleanedUp) return;
+  if (!state.connected) {
+    enqueuePreConnectAction('check_update', handleCheckUpdate, dom.btnCheckUpdate);
+    return;
+  }
   state.updateChecking = true;
   renderUpdateUi();
   try {
     const { data } = await callServerTool('app_check_update', { force: true });
+    if (isCleanedUp) return;
     const status = extractUpdateStatus(data) || data;
     state.updateStatus = status;
     state.lastSyncAt = Date.now();
@@ -1101,16 +1716,24 @@ async function handleCheckUpdate() {
       );
     }
   } catch (err) {
-    showToast(`Ошибка проверки обновлений: ${err.message}`, 'danger', 3400);
+    if (!isCleanedUp) {
+      showToast(`Ошибка проверки обновлений: ${err.message}`, 'danger', 3400);
+    }
   } finally {
     state.updateChecking = false;
-    renderHeader();
-    renderUpdateUi();
+    if (!isCleanedUp) {
+      renderHeader();
+      renderUpdateUi();
+    }
   }
 }
 
 async function handleApplyUpdate() {
-  if (state.updateApplying) return;
+  if (state.updateApplying || isCleanedUp) return;
+  if (!state.connected) {
+    enqueuePreConnectAction('apply_update', handleApplyUpdate, dom.btnApplyUpdate);
+    return;
+  }
   state.updateApplying = true;
   renderUpdateUi();
   try {
@@ -1122,6 +1745,7 @@ async function handleApplyUpdate() {
       args.expected_sha256 = state.updateStatus.expected_sha256;
     }
     const { data } = await callServerTool('app_apply_update', args);
+    if (isCleanedUp) return;
     if (data.ok === false) {
       showToast(data.message || 'Не удалось установить обновление', 'danger', 4200);
       return;
@@ -1147,11 +1771,15 @@ async function handleApplyUpdate() {
     showToast(msg, 'success', 4200);
     await refreshState({ includeHealth: true, silent: true });
   } catch (err) {
-    showToast(`Ошибка установки обновления: ${err.message}`, 'danger', 4200);
+    if (!isCleanedUp) {
+      showToast(`Ошибка установки обновления: ${err.message}`, 'danger', 4200);
+    }
   } finally {
     state.updateApplying = false;
-    renderHeader();
-    renderUpdateUi();
+    if (!isCleanedUp) {
+      renderHeader();
+      renderUpdateUi();
+    }
   }
 }
 
@@ -1266,7 +1894,23 @@ function createPrimaryActionButton({ icon, label, title, cls = '', onClick }) {
   return btn;
 }
 
-function buildInlineConfirmBar(item) {
+function syncOrderedChildren(parent, desiredNodes) {
+  const desiredSet = new Set(desiredNodes);
+  for (const child of Array.from(parent.children)) {
+    if (!desiredSet.has(child)) {
+      parent.removeChild(child);
+    }
+  }
+  for (let i = 0; i < desiredNodes.length; i += 1) {
+    const node = desiredNodes[i];
+    if (parent.children[i] !== node) {
+      parent.insertBefore(node, parent.children[i] || null);
+    }
+  }
+}
+
+function buildInlineConfirmBar(refs) {
+  const item = refs.item;
   const isBin = isBinaryExecutable(item);
   const displayName = item?.name || truncateMiddlePath(item?.path || '', 32) || 'файл';
 
@@ -1276,9 +1920,21 @@ function buildInlineConfirmBar(item) {
       type: 'button',
       className: 'btn btn-xs btn-danger-solid',
       onClick: async () => {
-        confirmBtn.disabled = true;
+        if (confirmBtn.disabled || confirmBtn.getAttribute('aria-busy') === 'true') return;
+        const currentItem = refs.item;
         try {
-          await runFileAction(item, 'run_script', { confirm_execute: true });
+          await runFileAction(
+            currentItem,
+            'run_script',
+            { confirm_execute: true },
+            confirmBtn,
+            'play',
+            {
+              feedbackBtn: refs.execTriggerBtn || refs.primaryBtn,
+              feedbackIcon: 'play',
+              doneLabel: 'Запущено',
+            }
+          );
         } finally {
           state.pendingInlineExecKey = '';
           renderFilesSurfaces();
@@ -1288,37 +1944,45 @@ function buildInlineConfirmBar(item) {
     [createIcon('play', 14), el('span', { text: 'Запустить' })]
   );
 
+  let editBtn = null;
   const actionNodes = [confirmBtn];
   if (!isBin) {
-    actionNodes.push(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'btn btn-xs',
-          onClick: async () => {
-            state.pendingInlineExecKey = '';
-            renderFilesSurfaces();
-            await runFileAction(item, 'edit');
-          },
+    editBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-xs',
+        onClick: async () => {
+          const currentItem = refs.item;
+          state.pendingInlineExecKey = '';
+          renderFilesSurfaces();
+          await runFileAction(currentItem, 'edit', {}, refs.primaryBtn, 'edit-3', {
+            doneLabel: 'Открыто',
+          });
         },
-        [createIcon('edit-3', 14), el('span', { text: 'Редактор' })]
-      )
-    );
-  }
-  actionNodes.push(
-    el('button', {
-      type: 'button',
-      className: 'btn btn-xs btn-ghost',
-      text: 'Отмена',
-      onClick: () => {
-        state.pendingInlineExecKey = '';
-        renderFilesSurfaces();
       },
-    })
-  );
+      [createIcon('edit-3', 14), el('span', { text: 'Редактор' })]
+    );
+    actionNodes.push(editBtn);
+  }
+  const cancelBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-xs btn-ghost',
+    text: 'Отмена',
+    onClick: () => {
+      state.pendingInlineExecKey = '';
+      renderFilesSurfaces();
+    },
+  });
+  actionNodes.push(cancelBtn);
 
-  return el(
+  const nameSpan = el('span', {
+    className: 'inline-confirm-name',
+    text: displayName,
+    title: item?.path || displayName,
+  });
+
+  const bar = el(
     'div',
     {
       className: 'inline-confirm-bar',
@@ -1329,221 +1993,146 @@ function buildInlineConfirmBar(item) {
       el('div', { className: 'inline-confirm-msg' }, [
         createIcon('alert-triangle', 14),
         el('span', { text: 'Запустить' }),
-        el('span', { className: 'inline-confirm-name', text: displayName, title: item?.path || displayName }),
+        nameSpan,
         el('span', { text: '?' }),
       ]),
       el('div', { className: 'inline-confirm-actions' }, actionNodes),
     ]
   );
+  bar._nameSpan = nameSpan;
+  bar._safeFocusTarget = editBtn || cancelBtn;
+  return bar;
 }
 
-function buildFileItem(item, { surface = 'studio', isFirstRow = false } = {}) {
+function getFileActionSignature(item, surface) {
+  const isBinExec = isBinaryExecutable(item);
+  const isExec = isExecutableItem(item);
+  const isFolder = String(item?.category || '').toLowerCase() === 'folder';
+  const hasPreview = !isFolder && !isBinExec && Boolean(item?.preview_supported);
+  return `${surface}|${isBinExec ? 1 : 0}|${isExec ? 1 : 0}|${isFolder ? 1 : 0}|${hasPreview ? 1 : 0}`;
+}
+
+function populateFileActions(refs) {
+  const item = refs.item;
+  const surface = refs.surface;
   const isBinExec = isBinaryExecutable(item);
   const isExec = isExecutableItem(item);
   const isFolder = String(item?.category || '').toLowerCase() === 'folder';
   const isPinned = Boolean(item?.pinned);
-  const isFocused = state.focusedPaths.has(normalizePathKey(item?.path));
   const itemKey = getItemKey(item);
   const isInlineConfirmOpen =
     Boolean(itemKey) &&
     state.pendingInlineExecKey === itemKey &&
     (surface === 'embed' || surface === 'inline');
 
-  const rawName = item?.name || '';
-  const rawTitle = typeof item?.title === 'string' ? item.title.trim() : '';
-  const rawRole = typeof item?.role === 'string' ? item.role.trim() : '';
-  const hasDistinctTitle = Boolean(rawTitle) && rawTitle.toLowerCase() !== rawName.toLowerCase();
-
-  let copyBtnRef = null;
-
-  const iconToneCls = getFileIconToneClass(item);
-  const iconEl = el(
-    'div',
-    { className: `file-icon${iconToneCls ? ` ${iconToneCls}` : ''}`, 'aria-hidden': 'true' },
-    [createIcon(getFileIconName(item), surface === 'embed' ? 18 : 16)]
-  );
-
-  // Line 1: title (+ subtle filename tag if distinct) or filename, plus compact ext tag if executable
-  const line1Children = [
-    el('span', {
-      className: 'file-title',
-      text: hasDistinctTitle ? rawTitle : rawName || item?.path || '',
-      title: hasDistinctTitle ? `${rawTitle} (${rawName})` : item?.path || rawName,
-    }),
-  ];
-  if (hasDistinctTitle && rawName) {
-    line1Children.push(el('span', { className: 'file-name-tag', text: rawName, title: rawName }));
-  }
-  if (isExec) {
-    const extLabel = getItemExt(item).replace(/^\./, '') || (isBinExec ? 'exe' : 'script');
-    line1Children.push(el('span', { className: 'exec-tag', text: extLabel }));
-  }
-
-  // Line 2: role + clickable copyable monospace path
-  const compactMode = state.settings.compact_file_rows !== false;
-  const maxPathLen = surface === 'embed' ? 54 : 44;
-  const pathPreview = truncateMiddlePath(
-    item?.parent_dir && rawRole ? item.parent_dir : item?.path || '',
-    maxPathLen
-  );
-
-  const makeCopyablePathNode = (text, extraCls = '') =>
-    el('span', {
-      className: `file-path-mono${extraCls ? ` ${extraCls}` : ''}`,
-      text,
-      role: 'button',
-      tabindex: '0',
-      title: item?.path ? `Нажмите, чтобы скопировать путь: ${item.path}` : '',
-      onClick: (ev) => {
-        ev.stopPropagation();
-        handleCopyPath(item, copyBtnRef, { showCopyToast: true });
-      },
-      onKeydown: (ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault();
-          handleCopyPath(item, copyBtnRef, { showCopyToast: true });
-        }
-      },
-    });
-
-  const line2Children = [];
-  if (rawRole) {
-    line2Children.push(el('span', { className: 'file-role', text: rawRole }));
-    if (pathPreview) {
-      line2Children.push(el('span', { className: 'file-path-sep', text: ' \u00B7 ' }));
-      line2Children.push(makeCopyablePathNode(pathPreview, 'file-path-suffix'));
-    }
-  } else {
-    line2Children.push(
-      makeCopyablePathNode(truncateMiddlePath(item?.path || '', surface === 'embed' ? 58 : 48))
-    );
-  }
-
-  const infoChildren = [
-    el('div', { className: 'file-line1' }, line1Children),
-    el(
-      'div',
-      {
-        className: 'file-line2',
-        title: rawRole ? `${rawRole} \u2014 ${item?.path || ''}` : item?.path || '',
-      },
-      line2Children
-    ),
-  ];
-
-  if (!compactMode && item?.path) {
-    infoChildren.push(
-      el('div', {
-        className: 'file-path-expanded',
-        text: item.path,
-        role: 'button',
-        tabindex: '0',
-        title: `Нажмите, чтобы скопировать путь: ${item.path}`,
-        onClick: (ev) => {
-          ev.stopPropagation();
-          handleCopyPath(item, copyBtnRef, { showCopyToast: true });
-        },
-        onKeydown: (ev) => {
-          if (ev.key === 'Enter' || ev.key === ' ') {
-            ev.preventDefault();
-            handleCopyPath(item, copyBtnRef, { showCopyToast: true });
-          }
-        },
-      })
-    );
-  }
-
-  // Smart priority CTA + quiet secondary icon buttons
   const actions = [];
   const secondaryIcons = [];
   const useNativeTitle = surface === 'embed';
 
+  refs.primaryBtn = null;
+  refs.execTriggerBtn = null;
+  refs.copyBtn = null;
+  refs.pinBtn = null;
+  refs.secondaryIcons = secondaryIcons;
+  refs.useNativeTitle = useNativeTitle;
+
   if (isBinExec) {
     // Binary executable (.exe/.msi/.com/.scr/.lnk): prominent amber "Запустить", NEVER "Редактор"!
-    actions.push(
-      createPrimaryActionButton({
-        icon: 'play',
-        label: 'Запустить',
-        title:
-          state.settings.safe_script_confirm === false
-            ? 'Запустить программу'
-            : 'Запустить программу с подтверждением',
-        cls: `btn-exec-primary is-exec${isInlineConfirmOpen ? ' is-active' : ''}`,
-        onClick: (_e, btn) => handleRequestExecute(item, surface, btn),
-      })
-    );
+    const btn = createPrimaryActionButton({
+      icon: 'play',
+      label: 'Запустить',
+      title:
+        state.settings.safe_script_confirm === false
+          ? 'Запустить программу'
+          : 'Запустить программу с подтверждением',
+      cls: `btn-exec-primary is-exec${isInlineConfirmOpen ? ' is-active' : ''}`,
+      onClick: (_e, elBtn) => handleRequestExecute(refs.item, refs.surface, elBtn),
+    });
+    refs.primaryBtn = btn;
+    refs.execTriggerBtn = btn;
+    actions.push(btn);
     secondaryIcons.push(
       createActionButton({
         icon: 'folder-reveal',
         tip: 'Показать в Проводнике',
         nativeTitle: useNativeTitle,
-        onClick: (_e, btn) => runFileAction(item, 'reveal', {}, btn, 'folder-reveal'),
+        onClick: (_e, elBtn) => runFileAction(refs.item, 'reveal', {}, elBtn, 'folder-reveal'),
       })
     );
   } else if (isExec) {
     // Text script (.bat/.cmd/.ps1/.vbs...): safe primary "Редактор" + amber "Запустить" icon
-    actions.push(
-      createPrimaryActionButton({
-        icon: 'edit-3',
-        label: 'Редактор',
-        title: 'Открыть скрипт в редакторе',
-        onClick: (_e, btn) => runFileAction(item, 'edit', {}, btn, 'edit-3'),
-      })
-    );
+    const editBtn = createPrimaryActionButton({
+      icon: 'edit-3',
+      label: 'Редактор',
+      title: 'Открыть скрипт в редакторе',
+      onClick: (_e, elBtn) =>
+        runFileAction(refs.item, 'edit', {}, elBtn, 'edit-3', { doneLabel: 'Открыто' }),
+    });
+    refs.primaryBtn = editBtn;
+    actions.push(editBtn);
+
+    const playBtn = createActionButton({
+      icon: 'play',
+      tip:
+        state.settings.safe_script_confirm === false
+          ? 'Запустить скрипт'
+          : 'Запустить с подтверждением',
+      cls: `is-warn${isInlineConfirmOpen ? ' is-active' : ''}`,
+      nativeTitle: useNativeTitle,
+      onClick: (_e, elBtn) => handleRequestExecute(refs.item, refs.surface, elBtn),
+    });
+    refs.execTriggerBtn = playBtn;
     secondaryIcons.push(
-      createActionButton({
-        icon: 'play',
-        tip:
-          state.settings.safe_script_confirm === false
-            ? 'Запустить скрипт'
-            : 'Запустить с подтверждением',
-        cls: `is-warn${isInlineConfirmOpen ? ' is-active' : ''}`,
-        nativeTitle: useNativeTitle,
-        onClick: (_e, btn) => handleRequestExecute(item, surface, btn),
-      }),
+      playBtn,
       createActionButton({
         icon: 'folder-reveal',
         tip: 'Показать в Проводнике',
         nativeTitle: useNativeTitle,
-        onClick: (_e, btn) => runFileAction(item, 'reveal', {}, btn, 'folder-reveal'),
+        onClick: (_e, elBtn) => runFileAction(refs.item, 'reveal', {}, elBtn, 'folder-reveal'),
       })
     );
   } else if (isFolder) {
-    actions.push(
-      createPrimaryActionButton({
-        icon: 'folder-reveal',
-        label: 'Открыть папку',
-        title: 'Открыть папку в Проводнике',
-        onClick: (_e, btn) => runFileAction(item, 'open_folder', {}, btn, 'folder-reveal'),
-      })
-    );
+    const folderBtn = createPrimaryActionButton({
+      icon: 'folder-reveal',
+      label: 'Открыть папку',
+      title: 'Открыть папку в Проводнике',
+      onClick: (_e, elBtn) =>
+        runFileAction(refs.item, 'open_folder', {}, elBtn, 'folder-reveal', {
+          doneLabel: 'Открыта',
+        }),
+    });
+    refs.primaryBtn = folderBtn;
+    actions.push(folderBtn);
   } else {
     // Regular file (doc/code/media/archive)
-    actions.push(
-      createPrimaryActionButton({
-        icon: 'external-link',
-        label: 'Открыть',
-        title: 'Открыть в приложении по умолчанию',
-        onClick: (_e, btn) => runFileAction(item, 'open_default', {}, btn, 'external-link'),
-      })
-    );
+    const openBtn = createPrimaryActionButton({
+      icon: 'external-link',
+      label: 'Открыть',
+      title: 'Открыть в приложении по умолчанию',
+      onClick: (_e, elBtn) =>
+        runFileAction(refs.item, 'open_default', {}, elBtn, 'external-link', {
+          doneLabel: 'Открыто',
+        }),
+    });
+    refs.primaryBtn = openBtn;
+    actions.push(openBtn);
     secondaryIcons.push(
       createActionButton({
         icon: 'folder-reveal',
         tip: 'Показать в Проводнике',
         nativeTitle: useNativeTitle,
-        onClick: (_e, btn) => runFileAction(item, 'reveal', {}, btn, 'folder-reveal'),
+        onClick: (_e, elBtn) => runFileAction(refs.item, 'reveal', {}, elBtn, 'folder-reveal'),
       })
     );
   }
 
-  copyBtnRef = createActionButton({
+  refs.copyBtn = createActionButton({
     icon: 'copy',
     tip: 'Копировать путь',
     nativeTitle: useNativeTitle,
-    onClick: (_e, btn) => handleCopyPath(item, btn),
+    onClick: (_e, elBtn) => handleCopyPath(refs.item, elBtn, { pathEl: refs.pathMonoEl }),
   });
-  secondaryIcons.push(copyBtnRef);
+  secondaryIcons.push(refs.copyBtn);
 
   if (!isFolder && !isBinExec && item?.preview_supported) {
     secondaryIcons.push(
@@ -1552,7 +2141,7 @@ function buildFileItem(item, { surface = 'studio', isFirstRow = false } = {}) {
         tip: 'Превью в Antigravity',
         cls: surface === 'studio' ? 'act-narrow-hide' : '',
         nativeTitle: useNativeTitle,
-        onClick: (_e, btn) => handlePreviewFile(item, btn),
+        onClick: (_e, elBtn) => handlePreviewFile(refs.item, elBtn),
       })
     );
   }
@@ -1570,77 +2159,354 @@ function buildFileItem(item, { surface = 'studio', isFirstRow = false } = {}) {
       })
     );
   } else if (surface === 'studio') {
+    const pinBtn = createActionButton({
+      icon: 'pin',
+      tip: isPinned ? 'Открепить' : 'Закрепить',
+      cls: isPinned ? 'is-pinned act-narrow-hide' : 'act-secondary act-narrow-hide',
+      onClick: (_e, elBtn) => runFileAction(refs.item, 'pin', {}, elBtn, 'pin'),
+    });
+    refs.pinBtn = pinBtn;
     secondaryIcons.push(
-      createActionButton({
-        icon: 'pin',
-        tip: isPinned ? 'Открепить' : 'Закрепить',
-        cls: isPinned ? 'is-pinned act-narrow-hide' : 'act-secondary act-narrow-hide',
-        onClick: () => runFileAction(item, 'pin'),
-      }),
+      pinBtn,
       createActionButton({
         icon: 'trash-2',
         tip: 'Убрать из списка',
         cls: isExec ? 'is-danger act-narrow-hide' : 'is-danger',
-        onClick: () => runFileAction(item, 'remove'),
+        onClick: (_e, elBtn) => runFileAction(refs.item, 'remove', {}, elBtn, 'trash-2'),
       })
     );
   }
 
+  refs.actionsEl.replaceChildren(...actions, ...secondaryIcons, ...trailingNodes);
+  refs.actionSignature = getFileActionSignature(item, surface);
+}
+
+function patchFileItem(wrap, item, { surface = 'studio', isFirstRow = false } = {}) {
+  const refs = wrap._refs;
+  if (!refs) return;
+  refs.item = item;
+  refs.surface = surface;
+  refs.isFirstRow = isFirstRow;
+
+  const isBinExec = isBinaryExecutable(item);
+  const isExec = isExecutableItem(item);
+  const isPinned = Boolean(item?.pinned);
+  const isMissing = item?.exists === false;
+  const isFocused = state.focusedPaths.has(normalizePathKey(item?.path));
+  const itemKey = getItemKey(item);
+  const isInlineConfirmOpen =
+    Boolean(itemKey) &&
+    state.pendingInlineExecKey === itemKey &&
+    (surface === 'embed' || surface === 'inline');
+
+  // 1. Row & icon classes + SVG symbol
+  const nextRowCls = `file-row${isFocused && surface === 'studio' ? ' focused' : ''}${isPinned ? ' pinned' : ''}${surface === 'embed' ? ' is-embed' : ''}${isMissing ? ' is-missing' : ''}`;
+  if (refs.rowNode.className !== nextRowCls) {
+    refs.rowNode.className = nextRowCls;
+  }
+
+  const iconToneCls = getFileIconToneClass(item);
+  const nextIconCls = `file-icon${iconToneCls ? ` ${iconToneCls}` : ''}${isMissing ? ' is-missing' : ''}`;
+  if (refs.iconEl.className !== nextIconCls) {
+    refs.iconEl.className = nextIconCls;
+  }
+  const iconName = getFileIconName(item);
+  if (refs.lastIconName !== iconName) {
+    setIconUse(refs.iconSvg, iconName);
+    refs.lastIconName = iconName;
+  }
+  const desiredIconSize = surface === 'embed' ? 18 : 16;
+  if (refs.lastIconSize !== desiredIconSize) {
+    refs.iconSvg.setAttribute('width', String(desiredIconSize));
+    refs.iconSvg.setAttribute('height', String(desiredIconSize));
+    refs.iconSvg.setAttribute('class', desiredIconSize === 18 ? 'ic ic-18' : 'ic ic-16');
+    refs.lastIconSize = desiredIconSize;
+  }
+
+  // 2. Line 1: title + optional filename tag + optional exec tag + optional missing-file badge
+  const rawName = item?.name || '';
+  const rawTitle = typeof item?.title === 'string' ? item.title.trim() : '';
+  const rawRole = typeof item?.role === 'string' ? item.role.trim() : '';
+  const hasDistinctTitle = Boolean(rawTitle) && rawTitle.toLowerCase() !== rawName.toLowerCase();
+
+  const titleText = hasDistinctTitle ? rawTitle : rawName || item?.path || '';
+  const titleTooltip = hasDistinctTitle ? `${rawTitle} (${rawName})` : item?.path || rawName;
+  if (refs.titleEl.textContent !== titleText) refs.titleEl.textContent = titleText;
+  if (refs.titleEl.title !== titleTooltip) refs.titleEl.title = titleTooltip;
+
+  const line1Nodes = [refs.titleEl];
+  if (hasDistinctTitle && rawName) {
+    if (!refs.nameTagEl) {
+      refs.nameTagEl = el('span', { className: 'file-name-tag' });
+    }
+    if (refs.nameTagEl.textContent !== rawName) refs.nameTagEl.textContent = rawName;
+    if (refs.nameTagEl.title !== rawName) refs.nameTagEl.title = rawName;
+    line1Nodes.push(refs.nameTagEl);
+  }
+  if (isExec) {
+    if (!refs.execTagEl) {
+      refs.execTagEl = el('span', { className: 'exec-tag' });
+    }
+    const extLabel = getItemExt(item).replace(/^\./, '') || (isBinExec ? 'exe' : 'script');
+    if (refs.execTagEl.textContent !== extLabel) refs.execTagEl.textContent = extLabel;
+    line1Nodes.push(refs.execTagEl);
+  }
+  if (isMissing) {
+    if (!refs.missingTagEl) {
+      refs.missingTagEl = el('span', {
+        className: 'missing-tag',
+        text: 'Не найден',
+        title: 'Файл не найден по указанному пути',
+      });
+    }
+    line1Nodes.push(refs.missingTagEl);
+  }
+  syncOrderedChildren(refs.line1El, line1Nodes);
+
+  // 3. Line 2: role + clickable copyable monospace path
+  const compactMode = state.settings.compact_file_rows !== false;
+  const maxPathLen = surface === 'embed' ? 54 : 44;
+  const pathPreview = truncateMiddlePath(
+    item?.parent_dir && rawRole ? item.parent_dir : item?.path || '',
+    maxPathLen
+  );
+
+  const line2Title = rawRole ? `${rawRole} \u2014 ${item?.path || ''}` : item?.path || '';
+  if (refs.line2El.title !== line2Title) refs.line2El.title = line2Title;
+
+  const pathMonoTooltip = item?.path ? `Нажмите, чтобы скопировать путь: ${item.path}` : '';
+  const line2Nodes = [];
+  if (rawRole) {
+    if (!refs.roleEl) {
+      refs.roleEl = el('span', { className: 'file-role' });
+    }
+    if (refs.roleEl.textContent !== rawRole) refs.roleEl.textContent = rawRole;
+    line2Nodes.push(refs.roleEl);
+    if (pathPreview) {
+      if (!refs.sepEl) {
+        refs.sepEl = el('span', { className: 'file-path-sep', text: ' \u00B7 ' });
+      }
+      line2Nodes.push(refs.sepEl);
+      if (refs.pathMonoEl.textContent !== pathPreview) refs.pathMonoEl.textContent = pathPreview;
+      refs.pathMonoEl.classList.add('file-path-suffix');
+      if (refs.pathMonoEl.title !== pathMonoTooltip) refs.pathMonoEl.title = pathMonoTooltip;
+      line2Nodes.push(refs.pathMonoEl);
+    }
+  } else {
+    const fullPreview = truncateMiddlePath(item?.path || '', surface === 'embed' ? 58 : 48);
+    if (refs.pathMonoEl.textContent !== fullPreview) refs.pathMonoEl.textContent = fullPreview;
+    refs.pathMonoEl.classList.remove('file-path-suffix');
+    if (refs.pathMonoEl.title !== pathMonoTooltip) refs.pathMonoEl.title = pathMonoTooltip;
+    line2Nodes.push(refs.pathMonoEl);
+  }
+  syncOrderedChildren(refs.line2El, line2Nodes);
+
+  // Expanded full path row (when compact_file_rows is off)
+  const mainNodes = [refs.line1El, refs.line2El];
+  if (!compactMode && item?.path) {
+    if (!refs.expandedPathEl) {
+      refs.expandedPathEl = el('div', {
+        className: 'file-path-expanded',
+        role: 'button',
+        tabindex: '0',
+        onClick: (ev) => {
+          ev.stopPropagation();
+          handleCopyPath(refs.item, refs.copyBtn, {
+            showCopyToast: true,
+            pathEl: refs.expandedPathEl,
+          });
+        },
+        onKeydown: (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            handleCopyPath(refs.item, refs.copyBtn, {
+              showCopyToast: true,
+              pathEl: refs.expandedPathEl,
+            });
+          }
+        },
+      });
+    }
+    if (refs.expandedPathEl.textContent !== item.path) {
+      refs.expandedPathEl.textContent = item.path;
+    }
+    if (refs.expandedPathEl.title !== pathMonoTooltip) {
+      refs.expandedPathEl.title = pathMonoTooltip;
+    }
+    mainNodes.push(refs.expandedPathEl);
+  }
+  syncOrderedChildren(refs.fileMainEl, mainNodes);
+
+  // 4. Actions: preserve exact button identity unless structural action signature changed
+  const nextSig = getFileActionSignature(item, surface);
+  if (refs.actionSignature !== nextSig) {
+    populateFileActions(refs);
+  }
+
+  if (refs.execTriggerBtn) {
+    refs.execTriggerBtn.classList.toggle('is-active', isInlineConfirmOpen);
+    const execTip = isBinExec
+      ? state.settings.safe_script_confirm === false
+        ? 'Запустить программу'
+        : 'Запустить программу с подтверждением'
+      : state.settings.safe_script_confirm === false
+        ? 'Запустить скрипт'
+        : 'Запустить с подтверждением';
+    if (refs.execTriggerBtn.classList.contains('btn-row-primary') || refs.useNativeTitle) {
+      if (refs.execTriggerBtn.title !== execTip) refs.execTriggerBtn.title = execTip;
+    } else if (refs.execTriggerBtn.dataset.tip !== execTip) {
+      refs.execTriggerBtn.dataset.tip = execTip;
+    }
+    refs.execTriggerBtn.setAttribute('aria-label', execTip);
+  }
+
+  if (refs.pinBtn) {
+    const pinTip = isPinned ? 'Открепить' : 'Закрепить';
+    refs.pinBtn.classList.toggle('is-pinned', isPinned);
+    refs.pinBtn.classList.toggle('act-secondary', !isPinned);
+    if (refs.pinBtn.dataset.tip !== pinTip) refs.pinBtn.dataset.tip = pinTip;
+    refs.pinBtn.setAttribute('aria-label', pinTip);
+  }
+
   // Edge-safe tooltip placement for secondary icon buttons (inline/studio)
-  if (!useNativeTitle) {
-    if (isFirstRow) {
-      secondaryIcons.forEach((btn) => btn.classList.add('tip-below'));
-    }
-    if (secondaryIcons.length > 0) {
-      secondaryIcons[secondaryIcons.length - 1].classList.add('tip-end');
-    }
+  if (!refs.useNativeTitle && Array.isArray(refs.secondaryIcons)) {
+    const lastIdx = refs.secondaryIcons.length - 1;
+    refs.secondaryIcons.forEach((btn, i) => {
+      btn.classList.toggle('tip-below', isFirstRow);
+      btn.classList.toggle('tip-end', i === lastIdx);
+    });
   }
 
-  const rowNode = el(
-    'div',
-    {
-      className: `file-row${isFocused && surface === 'studio' ? ' focused' : ''}${isPinned ? ' pinned' : ''}${surface === 'embed' ? ' is-embed' : ''}`,
-    },
-    [
-      iconEl,
-      el('div', { className: 'file-main' }, infoChildren),
-      el('div', { className: 'file-actions' }, [...actions, ...secondaryIcons, ...trailingNodes]),
-    ]
-  );
-
-  const wrapChildren = [rowNode];
+  // 5. In-flow inline confirmation bar
+  wrap.classList.toggle('has-confirm', isInlineConfirmOpen);
   if (isInlineConfirmOpen) {
-    wrapChildren.push(buildInlineConfirmBar(item));
+    const wasOpen = Boolean(refs.confirmBar && refs.confirmBar.parentNode === wrap);
+    if (!wasOpen) {
+      refs.confirmBar = buildInlineConfirmBar(refs);
+      wrap.appendChild(refs.confirmBar);
+      refs.confirmBar._safeFocusTarget?.focus();
+      requestSizeSync();
+    } else if (refs.confirmBar._nameSpan) {
+      const displayName = item?.name || truncateMiddlePath(item?.path || '', 32) || 'файл';
+      if (refs.confirmBar._nameSpan.textContent !== displayName) {
+        refs.confirmBar._nameSpan.textContent = displayName;
+      }
+      refs.confirmBar._nameSpan.title = item?.path || displayName;
+    }
+  } else if (refs.confirmBar) {
+    if (refs.confirmBar.parentNode === wrap) {
+      wrap.removeChild(refs.confirmBar);
+      requestSizeSync();
+    }
+    refs.confirmBar = null;
   }
+}
 
-  return el(
-    'div',
-    {
-      className: `file-item-wrap${isInlineConfirmOpen ? ' has-confirm' : ''}`,
+function buildFileItem(item, { surface = 'studio', isFirstRow = false } = {}) {
+  const iconSvg = createIcon(getFileIconName(item), surface === 'embed' ? 18 : 16);
+  const iconEl = el('div', { className: 'file-icon', 'aria-hidden': 'true' }, [iconSvg]);
+  const titleEl = el('span', { className: 'file-title' });
+  const line1El = el('div', { className: 'file-line1' }, [titleEl]);
+
+  const refs = {
+    item,
+    surface,
+    isFirstRow,
+    actionSignature: '',
+    lastIconName: getFileIconName(item),
+    lastIconSize: surface === 'embed' ? 18 : 16,
+    iconEl,
+    iconSvg,
+    titleEl,
+    nameTagEl: null,
+    execTagEl: null,
+    missingTagEl: null,
+    line1El,
+    roleEl: null,
+    sepEl: null,
+    pathMonoEl: null,
+    line2El: null,
+    expandedPathEl: null,
+    fileMainEl: null,
+    actionsEl: null,
+    rowNode: null,
+    confirmBar: null,
+    primaryBtn: null,
+    execTriggerBtn: null,
+    copyBtn: null,
+    pinBtn: null,
+    secondaryIcons: [],
+    useNativeTitle: surface === 'embed',
+  };
+
+  refs.pathMonoEl = el('span', {
+    className: 'file-path-mono',
+    role: 'button',
+    tabindex: '0',
+    onClick: (ev) => {
+      ev.stopPropagation();
+      handleCopyPath(refs.item, refs.copyBtn, {
+        showCopyToast: true,
+        pathEl: refs.pathMonoEl,
+      });
     },
-    wrapChildren
-  );
+    onKeydown: (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        handleCopyPath(refs.item, refs.copyBtn, {
+          showCopyToast: true,
+          pathEl: refs.pathMonoEl,
+        });
+      }
+    },
+  });
+
+  refs.line2El = el('div', { className: 'file-line2' }, [refs.pathMonoEl]);
+  refs.fileMainEl = el('div', { className: 'file-main' }, [line1El, refs.line2El]);
+  refs.actionsEl = el('div', { className: 'file-actions' });
+  refs.rowNode = el('div', { className: 'file-row' }, [
+    iconEl,
+    refs.fileMainEl,
+    refs.actionsEl,
+  ]);
+
+  const wrap = el('div', { className: 'file-item-wrap' }, [refs.rowNode]);
+  wrap._refs = refs;
+
+  patchFileItem(wrap, item, { surface, isFirstRow });
+  return wrap;
 }
 
 function renderGroupedFileList(container, items, { surface = 'studio', enableGroups = true } = {}) {
   if (!container) return;
-  container.replaceChildren();
   if (!items || items.length === 0) {
     const isFiltered = surface === 'studio' && state.files.length > 0;
-    container.appendChild(
-      el('div', { className: 'empty-state' }, [
-        createIcon(isFiltered ? 'search' : 'folder', 18),
-        el('div', {
-          text: isFiltered ? 'По фильтру ничего не найдено' : 'Список файлов пуст',
-        }),
-        el('div', {
-          className: 'empty-sub',
-          text: isFiltered
-            ? 'Измените поисковый запрос или выберите категорию «Все».'
-            : 'Файлы появятся автоматически при работе агента или по кнопке «+» сверху.',
-        }),
-      ])
-    );
+    const iconName = isFiltered ? 'search' : 'folder';
+    const headline = isFiltered ? 'По фильтру ничего не найдено' : 'Список файлов пуст';
+    const subline = isFiltered
+      ? 'Измените поисковый запрос или выберите категорию «Все».'
+      : 'Файлы появятся автоматически при работе агента или по кнопке «+» сверху.';
+
+    reconcileKeyedChildren(container, [
+      {
+        key: '__empty__',
+        create: () => {
+          const ic = createIcon(iconName, 18);
+          const h = el('div', { text: headline });
+          const s = el('div', { className: 'empty-sub', text: subline });
+          const box = el('div', { className: 'empty-state' }, [ic, h, s]);
+          box._emptyRefs = { ic, h, s };
+          return box;
+        },
+        update: (node) => {
+          const r = node._emptyRefs;
+          if (!r) return;
+          setIconUse(r.ic, iconName);
+          if (r.h.textContent !== headline) r.h.textContent = headline;
+          if (r.s.textContent !== subline) r.s.textContent = subline;
+        },
+      },
+    ]);
     return;
   }
 
@@ -1649,12 +2515,28 @@ function renderGroupedFileList(container, items, { surface = 'studio', enableGro
   );
   const useGroups = enableGroups && distinctGroups.size >= 2;
 
+  const entries = [];
+  const usedKeys = new Map();
+  const makeUniqueFileKey = (item) => {
+    const base = `file:${getItemKey(item) || 'unknown'}`;
+    const count = usedKeys.get(base) || 0;
+    usedKeys.set(base, count + 1);
+    return count === 0 ? base : `${base}#${count}`;
+  };
+
   let rowIdx = 0;
   if (!useGroups) {
     for (const item of items) {
-      container.appendChild(buildFileItem(item, { surface, isFirstRow: rowIdx === 0 }));
+      const isFirstRow = rowIdx === 0;
+      const key = makeUniqueFileKey(item);
+      entries.push({
+        key,
+        create: () => buildFileItem(item, { surface, isFirstRow }),
+        update: (node) => patchFileItem(node, item, { surface, isFirstRow }),
+      });
       rowIdx += 1;
     }
+    reconcileKeyedChildren(container, entries);
     return;
   }
 
@@ -1674,12 +2556,25 @@ function renderGroupedFileList(container, items, { surface = 'studio', enableGro
   }
 
   for (const [groupName, groupItems] of buckets.entries()) {
-    container.appendChild(el('div', { className: 'file-group-head', text: groupName }));
+    entries.push({
+      key: `grp:${groupName}`,
+      create: () => el('div', { className: 'file-group-head', text: groupName }),
+      update: (node) => {
+        if (node.textContent !== groupName) node.textContent = groupName;
+      },
+    });
     for (const item of groupItems) {
-      container.appendChild(buildFileItem(item, { surface, isFirstRow: rowIdx === 0 }));
+      const isFirstRow = rowIdx === 0;
+      const key = makeUniqueFileKey(item);
+      entries.push({
+        key,
+        create: () => buildFileItem(item, { surface, isFirstRow }),
+        update: (node) => patchFileItem(node, item, { surface, isFirstRow }),
+      });
       rowIdx += 1;
     }
   }
+  reconcileKeyedChildren(container, entries);
 }
 
 // === RENDERERS ===
@@ -1690,6 +2585,16 @@ function renderSurfaceMode() {
       ? state.surfaceMode
       : 'studio';
   dom.appRoot.dataset.surface = mode;
+  if (dom.inlineSurface) {
+    dom.inlineSurface.dataset.layout = state.layout || 'inline';
+  }
+  if (dom.toastRegion) {
+    const isStudio = mode === 'studio';
+    dom.toastRegion.classList.toggle('hidden', !isStudio);
+    if (!isStudio && dom.toastRegion.childNodes.length > 0) {
+      dom.toastRegion.replaceChildren();
+    }
+  }
 }
 
 function renderLastSync() {
@@ -1860,7 +2765,7 @@ function buildToggleRow(def) {
   });
   checkbox.checked = checked;
 
-  return el('div', { className: 'toggle-row' }, [
+  const row = el('div', { className: 'toggle-row' }, [
     el('div', { className: 'toggle-left' }, [
       el(
         'span',
@@ -1881,6 +2786,31 @@ function buildToggleRow(def) {
       el('span', { className: 'switch-track' }),
     ]),
   ]);
+  row._toggleRefs = { checkbox, key: def.key };
+  return row;
+}
+
+function patchToggleRow(row, def) {
+  const r = row._toggleRefs;
+  if (!r) return;
+  const checked = Boolean(state.settings[def.key]);
+  const isSaving = state.savingKeys.has(def.key);
+  if (r.checkbox.checked !== checked) {
+    r.checkbox.checked = checked;
+  }
+  if (r.checkbox.disabled !== isSaving) {
+    r.checkbox.disabled = isSaving;
+  }
+}
+
+function renderToggleGroup(container, defs) {
+  if (!container) return;
+  const entries = defs.map((def) => ({
+    key: `toggle:${def.key}`,
+    create: () => buildToggleRow(def),
+    update: (node) => patchToggleRow(node, def),
+  }));
+  reconcileKeyedChildren(container, entries);
 }
 
 function renderRecentEvents() {
@@ -1894,8 +2824,8 @@ function renderRecentEvents() {
       dom.recentEventsToggle.querySelector('span:last-of-type');
     const labelText = `Журнал последних событий (${events.length})`;
     if (labelSpan) {
-      labelSpan.textContent = labelText;
-    } else {
+      if (labelSpan.textContent !== labelText) labelSpan.textContent = labelText;
+    } else if (dom.recentEventsToggle.textContent !== labelText) {
       dom.recentEventsToggle.textContent = labelText;
     }
   }
@@ -1905,20 +2835,25 @@ function renderRecentEvents() {
   }
 
   if (!dom.recentEventsList) return;
-  dom.recentEventsList.replaceChildren();
 
   if (events.length === 0) {
-    dom.recentEventsList.appendChild(
-      el('div', { className: 'event-row' }, [
-        el('span', {
-          className: 'audit-mono',
-          text: 'Событий аудита пока нет — счётчики обновятся после ответов агента.',
-        }),
-      ])
-    );
+    reconcileKeyedChildren(dom.recentEventsList, [
+      {
+        key: 'ev:__empty__',
+        create: () =>
+          el('div', { className: 'event-row' }, [
+            el('span', {
+              className: 'audit-mono',
+              text: 'Событий аудита пока нет — счётчики обновятся после ответов агента.',
+            }),
+          ]),
+      },
+    ]);
     return;
   }
 
+  const seenCounts = new Map();
+  const entries = [];
   for (const ev of events.slice(0, 15)) {
     if (!ev || typeof ev !== 'object') continue;
     const kindInfo = EVENT_KIND_META[ev.kind] || {
@@ -1939,27 +2874,80 @@ function renderRecentEvents() {
       chips.push(MODE_LABELS[ev.mode]);
     }
 
-    const leftChildren = [
-      el('span', { className: 'event-dot', dataset: { tone: kindInfo.tone } }),
-      el('span', { className: 'event-kind', text: kindInfo.label }),
-    ];
-    if (chips.length > 0) {
-      leftChildren.push(
-        el(
-          'div',
-          { className: 'event-signals' },
-          chips.map((c) => el('span', { className: 'event-chip', text: c, title: c }))
-        )
-      );
-    }
+    const baseKey = `ev:${ev.ts || ''}|${ev.kind || ''}|${chips.join(',')}`;
+    const dup = seenCounts.get(baseKey) || 0;
+    seenCounts.set(baseKey, dup + 1);
+    const key = dup === 0 ? baseKey : `${baseKey}#${dup}`;
+    const tsText = formatEventTime(ev.ts);
 
-    dom.recentEventsList.appendChild(
-      el('div', { className: 'event-row' }, [
-        el('div', { className: 'event-left' }, leftChildren),
-        el('span', { className: 'event-ts', text: formatEventTime(ev.ts) }),
-      ])
-    );
+    entries.push({
+      key,
+      create: () => {
+        const leftChildren = [
+          el('span', { className: 'event-dot', dataset: { tone: kindInfo.tone } }),
+          el('span', { className: 'event-kind', text: kindInfo.label }),
+        ];
+        if (chips.length > 0) {
+          leftChildren.push(
+            el(
+              'div',
+              { className: 'event-signals' },
+              chips.map((c) => el('span', { className: 'event-chip', text: c, title: c }))
+            )
+          );
+        }
+        const tsEl = el('span', { className: 'event-ts', text: tsText });
+        const row = el('div', { className: 'event-row' }, [
+          el('div', { className: 'event-left' }, leftChildren),
+          tsEl,
+        ]);
+        row._tsEl = tsEl;
+        return row;
+      },
+      update: (node) => {
+        if (node._tsEl && node._tsEl.textContent !== tsText) {
+          node._tsEl.textContent = tsText;
+        }
+      },
+    });
   }
+  reconcileKeyedChildren(dom.recentEventsList, entries);
+}
+
+function buildTelemetryCell(pill) {
+  const teleIcon = createIcon(pill.icon || 'activity', 14, 'tele-ic');
+  const labelEl = el('span', { className: 'tele-label', text: pill.label });
+  const headEl = el('div', { className: 'tele-head' }, [teleIcon, labelEl]);
+  const valEl = el('div', { className: 'tele-val' });
+  const cell = el('div', { className: 'tele-cell' }, [headEl, valEl]);
+  cell._teleRefs = { teleIcon, headEl, valEl };
+  patchTelemetryCell(cell, pill);
+  return cell;
+}
+
+function patchTelemetryCell(cell, pill) {
+  const r = cell._teleRefs;
+  if (!r) return;
+  const numVal = Number(state.metrics[pill.key]) || 0;
+  const isZero = numVal === 0;
+  const hasAlert = !isZero && (pill.tone === 'danger' || pill.tone === 'warn');
+  const toneVal = !isZero ? pill.tone || '' : '';
+
+  const cellCls = `tele-cell${hasAlert ? ' has-alert' : ''}`;
+  if (cell.className !== cellCls) cell.className = cellCls;
+  cell.dataset.tone = toneVal;
+  r.headEl.dataset.tone = toneVal;
+  if (toneVal) {
+    r.teleIcon.dataset.tone = toneVal;
+  } else {
+    delete r.teleIcon.dataset.tone;
+  }
+
+  const valCls = `tele-val${isZero ? ' is-zero' : ''}${hasAlert ? ' has-alert' : ''}`;
+  if (r.valEl.className !== valCls) r.valEl.className = valCls;
+  r.valEl.dataset.tone = toneVal;
+  const formatted = formatNumber(numVal);
+  if (r.valEl.textContent !== formatted) r.valEl.textContent = formatted;
 }
 
 function renderTogglesTab() {
@@ -1982,45 +2970,16 @@ function renderTogglesTab() {
       : 'Автосохранение';
   }
 
-  // Prioritized Live Telemetry KPIs (Phosphor Duotone head + display tabular numerals w/ smart zero muting)
+  // Prioritized Live Telemetry KPIs (keyed non-destructive updates)
   if (dom.metricsGrid) {
-    dom.metricsGrid.replaceChildren();
-    for (const pill of TELEMETRY_PILLS) {
-      const numVal = Number(state.metrics[pill.key]) || 0;
-      const isZero = numVal === 0;
-      const hasAlert = !isZero && (pill.tone === 'danger' || pill.tone === 'warn');
-      const teleIcon = createIcon(pill.icon || 'activity', 14, 'tele-ic');
-      if (!isZero && pill.tone) {
-        teleIcon.dataset.tone = pill.tone;
-      }
-      dom.metricsGrid.appendChild(
-        el(
-          'div',
-          {
-            className: `tele-cell${hasAlert ? ' has-alert' : ''}`,
-            dataset: { tone: !isZero ? pill.tone : '' },
-          },
-          [
-            el(
-              'div',
-              {
-                className: 'tele-head',
-                dataset: { tone: !isZero ? pill.tone : '' },
-              },
-              [
-                teleIcon,
-                el('span', { className: 'tele-label', text: pill.label }),
-              ]
-            ),
-            el('div', {
-              className: `tele-val${isZero ? ' is-zero' : ''}${hasAlert ? ' has-alert' : ''}`,
-              dataset: { tone: !isZero ? pill.tone : '' },
-              text: formatNumber(numVal),
-            }),
-          ]
-        )
-      );
-    }
+    reconcileKeyedChildren(
+      dom.metricsGrid,
+      TELEMETRY_PILLS.map((pill) => ({
+        key: `tele:${pill.key}`,
+        create: () => buildTelemetryCell(pill),
+        update: (node) => patchTelemetryCell(node, pill),
+      }))
+    );
   }
 
   const warnings =
@@ -2040,31 +2999,35 @@ function renderTogglesTab() {
 
   renderRecentEvents();
 
-  // Split Core vs Advanced toggles (with legacy fallback)
+  // Split Core vs Advanced toggles (keyed non-destructive updates preserving focus & transitions)
   if (dom.toggleListCore) {
-    dom.toggleListCore.replaceChildren();
-    for (const def of CORE_TOGGLES) {
-      dom.toggleListCore.appendChild(buildToggleRow(def));
-    }
+    renderToggleGroup(dom.toggleListCore, CORE_TOGGLES);
   }
   if (dom.toggleListAdvanced) {
-    dom.toggleListAdvanced.replaceChildren();
-    for (const def of ADVANCED_TOGGLES) {
-      dom.toggleListAdvanced.appendChild(buildToggleRow(def));
-    }
+    renderToggleGroup(dom.toggleListAdvanced, ADVANCED_TOGGLES);
   }
   if (!dom.toggleListCore && dom.toggleListLegacy) {
-    dom.toggleListLegacy.replaceChildren();
-    dom.toggleListLegacy.appendChild(el('div', { className: 'group-subhead', text: 'Основные' }));
-    for (const def of CORE_TOGGLES) {
-      dom.toggleListLegacy.appendChild(buildToggleRow(def));
-    }
-    dom.toggleListLegacy.appendChild(
-      el('div', { className: 'group-subhead', text: 'Дополнительные' })
-    );
-    for (const def of ADVANCED_TOGGLES) {
-      dom.toggleListLegacy.appendChild(buildToggleRow(def));
-    }
+    const legacyEntries = [
+      {
+        key: 'subhead:core',
+        create: () => el('div', { className: 'group-subhead', text: 'Основные' }),
+      },
+      ...CORE_TOGGLES.map((def) => ({
+        key: `toggle:${def.key}`,
+        create: () => buildToggleRow(def),
+        update: (node) => patchToggleRow(node, def),
+      })),
+      {
+        key: 'subhead:advanced',
+        create: () => el('div', { className: 'group-subhead', text: 'Дополнительные' }),
+      },
+      ...ADVANCED_TOGGLES.map((def) => ({
+        key: `toggle:${def.key}`,
+        create: () => buildToggleRow(def),
+        update: (node) => patchToggleRow(node, def),
+      })),
+    ];
+    reconcileKeyedChildren(dom.toggleListLegacy, legacyEntries);
   }
 
   renderUpdateUi();
@@ -2097,34 +3060,49 @@ function getVisibleStudioFiles() {
 }
 
 function renderFilesSurfaces() {
-  // 1. Frameless single-file Embed surface
-  if (dom.embedFileSlot) {
-    const embedItem = state.focusedItems[0] || state.files[0] || null;
-    dom.embedFileSlot.replaceChildren();
-    if (embedItem) {
-      dom.embedFileSlot.appendChild(
-        buildFileItem(embedItem, { surface: 'embed', isFirstRow: true })
-      );
-    } else {
-      dom.embedFileSlot.appendChild(
-        el('div', { className: 'empty-state', text: 'Файл не передан.' })
-      );
+  if (state.surfaceMode === 'embed') {
+    // 1. Frameless single-file Embed surface (keyed in-place reconciliation)
+    if (dom.embedFileSlot) {
+      const embedItem = state.focusedItems[0] || state.files[0] || null;
+      if (embedItem) {
+        const key = `file:${getItemKey(embedItem) || 'embed'}`;
+        reconcileKeyedChildren(dom.embedFileSlot, [
+          {
+            key,
+            create: () => buildFileItem(embedItem, { surface: 'embed', isFirstRow: true }),
+            update: (node) => patchFileItem(node, embedItem, { surface: 'embed', isFirstRow: true }),
+          },
+        ]);
+      } else {
+        reconcileKeyedChildren(dom.embedFileSlot, [
+          {
+            key: '__empty__',
+            create: () => el('div', { className: 'empty-state', text: 'Файл не передан.' }),
+          },
+        ]);
+      }
     }
+    requestSizeSync();
+    return;
   }
 
-  // 2. Inline multi-file surface (present_files with 2+ items)
-  const inlineItems =
-    state.focusedItems.length > 0 ? state.focusedItems : state.files.slice(0, 6);
-  if (dom.inlineTitle) {
-    dom.inlineTitle.textContent = state.focusTitle || 'Файлы ответа';
+  if (state.surfaceMode === 'inline') {
+    // 2. Inline multi-file surface (present_files with 2+ items)
+    const inlineItems =
+      state.focusedItems.length > 0 ? state.focusedItems : state.files.slice(0, 6);
+    if (dom.inlineTitle) {
+      dom.inlineTitle.textContent = state.focusTitle || 'Файлы ответа';
+    }
+    if (dom.inlineCountBadge) {
+      dom.inlineCountBadge.textContent = String(inlineItems.length);
+    }
+    renderGroupedFileList(dom.inlineFileList, inlineItems, {
+      surface: 'inline',
+      enableGroups: true,
+    });
+    requestSizeSync();
+    return;
   }
-  if (dom.inlineCountBadge) {
-    dom.inlineCountBadge.textContent = String(inlineItems.length);
-  }
-  renderGroupedFileList(dom.inlineFileList, inlineItems, {
-    surface: 'inline',
-    enableGroups: true,
-  });
 
   // 3. Studio Files tab
   const hasFocus = state.focusedPaths.size > 0;
@@ -2435,11 +3413,69 @@ function renderAuditTab() {
 
 function renderAll() {
   renderSurfaceMode();
-  renderHeader();
-  renderTabs();
-  renderTogglesTab();
-  renderFilesSurfaces();
-  renderAuditTab();
+  if (state.surfaceMode === 'studio') {
+    renderHeader();
+    renderTabs();
+    renderTogglesTab();
+    renderFilesSurfaces();
+    renderAuditTab();
+  } else {
+    renderFilesSurfaces();
+  }
+}
+
+function cleanup() {
+  if (isCleanedUp) return;
+  isCleanedUp = true;
+
+  if (heartbeatTimer !== null) {
+    window.clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+  if (fallbackTimer !== null) {
+    window.clearTimeout(fallbackTimer);
+    fallbackTimer = null;
+  }
+  if (pointerSafetyTimer !== null) {
+    window.clearTimeout(pointerSafetyTimer);
+    pointerSafetyTimer = null;
+  }
+  if (pointerReleaseTimer !== null) {
+    window.clearTimeout(pointerReleaseTimer);
+    pointerReleaseTimer = null;
+  }
+  if (focusRefreshTimer !== null) {
+    window.clearTimeout(focusRefreshTimer);
+    focusRefreshTimer = null;
+  }
+  if (cardStatusTimer !== null) {
+    window.clearTimeout(cardStatusTimer);
+    cardStatusTimer = null;
+  }
+  if (resizeRafId !== null) {
+    window.cancelAnimationFrame(resizeRafId);
+    resizeRafId = null;
+  }
+  for (const tid of activeTimeouts) {
+    window.clearTimeout(tid);
+  }
+  activeTimeouts.clear();
+
+  detachResizeObserver();
+
+  for (const { target, type, handler, options } of managedListeners) {
+    try {
+      target.removeEventListener(type, handler, options);
+    } catch {
+      // Ignore detach errors during teardown.
+    }
+  }
+  managedListeners.length = 0;
+
+  releasePreConnectQueueOnError();
+  inFlightActionKeys.clear();
+  pointerDownActive = false;
+  deferredRefreshOpts = null;
 }
 
 // === EVENT LISTENERS ===
@@ -2478,12 +3514,19 @@ for (const btn of dom.segButtons) {
 dom.recentEventsToggle?.addEventListener('click', () => {
   state.recentEventsOpen = !state.recentEventsOpen;
   renderRecentEvents();
+  requestSizeSync();
 });
 
-dom.btnResetMetrics?.addEventListener('click', async () => {
-  dom.btnResetMetrics.disabled = true;
+async function handleResetMetrics() {
+  if (!dom.btnResetMetrics || isCleanedUp) return;
+  if (!state.connected) {
+    enqueuePreConnectAction('reset_metrics', handleResetMetrics, dom.btnResetMetrics);
+    return;
+  }
+  setButtonBusy(dom.btnResetMetrics, true);
   try {
     const { data } = await callServerTool('app_reset_metrics', {});
+    if (isCleanedUp) return;
     state.metrics =
       data.metrics && typeof data.metrics === 'object'
         ? {
@@ -2499,11 +3542,15 @@ dom.btnResetMetrics?.addEventListener('click', async () => {
     renderTogglesTab();
     showToast('Счётчики сброшены', 'success', 1800);
   } catch (err) {
-    showToast(`Не удалось сбросить телеметрию: ${err.message}`, 'danger');
+    if (!isCleanedUp) {
+      showToast(`Не удалось сбросить телеметрию: ${err.message}`, 'danger');
+    }
   } finally {
-    if (dom.btnResetMetrics) dom.btnResetMetrics.disabled = false;
+    if (dom.btnResetMetrics) setButtonBusy(dom.btnResetMetrics, false);
   }
-});
+}
+
+dom.btnResetMetrics?.addEventListener('click', handleResetMetrics);
 
 dom.btnExportPreset?.addEventListener('click', handleExportPreset);
 
@@ -2521,25 +3568,19 @@ dom.btnToggleAddDrawer?.addEventListener('click', () => {
 });
 
 dom.btnClearUnpinned?.addEventListener('click', async () => {
-  dom.btnClearUnpinned.disabled = true;
-  try {
-    await runFileAction(null, 'clear_unpinned');
-  } finally {
-    if (dom.btnClearUnpinned) dom.btnClearUnpinned.disabled = false;
-  }
+  await runFileAction(null, 'clear_unpinned', {}, dom.btnClearUnpinned, 'trash-2');
 });
 
-dom.addFileForm?.addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const raw = dom.addPathInput?.value.trim() || '';
-  if (!raw) {
-    showToast('Введите путь Windows или file:/// URI', 'warning');
-    dom.addPathInput?.focus();
+async function submitAddFilePath(raw) {
+  if (!raw || isCleanedUp) return;
+  if (!state.connected) {
+    enqueuePreConnectAction(`add_file:${raw}`, () => submitAddFilePath(raw), dom.btnAddPath);
     return;
   }
-  if (dom.btnAddPath) dom.btnAddPath.disabled = true;
+  setButtonBusy(dom.btnAddPath, true);
   try {
     const { data } = await callServerTool('app_add_file', { path: raw });
+    if (isCleanedUp) return;
     if (Array.isArray(data.files)) {
       state.files = data.files;
     }
@@ -2554,10 +3595,23 @@ dom.addFileForm?.addEventListener('submit', async (ev) => {
       showToast(data.message || 'Файл добавлен в File Deck', 'success', 2000);
     }
   } catch (err) {
-    showToast(`Ошибка добавления: ${err.message}`, 'danger');
+    if (!isCleanedUp) {
+      showToast(`Ошибка добавления: ${err.message}`, 'danger');
+    }
   } finally {
-    if (dom.btnAddPath) dom.btnAddPath.disabled = false;
+    setButtonBusy(dom.btnAddPath, false);
   }
+}
+
+dom.addFileForm?.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const raw = dom.addPathInput?.value.trim() || '';
+  if (!raw) {
+    showToast('Введите путь Windows или file:/// URI', 'warning');
+    dom.addPathInput?.focus();
+    return;
+  }
+  await submitAddFilePath(raw);
 });
 
 dom.fileSearchInput?.addEventListener('input', (ev) => {
@@ -2582,13 +3636,15 @@ dom.btnExecCancel?.addEventListener('click', closeExecModal);
 dom.execModal?.addEventListener('click', (ev) => {
   if (ev.target === dom.execModal) closeExecModal();
 });
-document.addEventListener('keydown', (ev) => {
+addManagedListener(document, 'keydown', (ev) => {
   if (ev.key !== 'Escape') return;
   if (dom.execModal?.classList.contains('open')) {
     closeExecModal();
   } else if (state.pendingInlineExecKey) {
     state.pendingInlineExecKey = '';
     renderFilesSurfaces();
+  } else if (getActiveCardStatusSlot()?.childNodes.length > 0) {
+    clearCardStatusBar();
   }
 });
 dom.btnExecEdit?.addEventListener('click', async () => {
@@ -2606,33 +3662,148 @@ dom.btnExecConfirm?.addEventListener('click', async () => {
   }
 });
 
-// === LIVE AUTO-REFRESH (DEBOUNCED >= 3s + 15s STUDIO INTERVAL) ===
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && state.connected) {
-    maybeAutoRefresh('visibility', {
-      includeHealth: state.surfaceMode === 'studio' && state.activeTab === 'audit',
-      minAgeMs: 3000,
-    });
+// === POINTER-GESTURE GUARD (ELIMINATES 1ST-CLICK RACE ON STUDIO FOCUS) ===
+function flushDeferredRefresh() {
+  pointerDownActive = false;
+  if (pointerSafetyTimer !== null) {
+    window.clearTimeout(pointerSafetyTimer);
+    pointerSafetyTimer = null;
   }
+  if (pointerReleaseTimer !== null) {
+    window.clearTimeout(pointerReleaseTimer);
+    pointerReleaseTimer = null;
+  }
+  if (isCleanedUp || !deferredRefreshOpts) return;
+  const pending = deferredRefreshOpts;
+  deferredRefreshOpts = null;
+  if (state.surfaceMode === 'studio') {
+    maybeAutoRefresh(pending.reason, pending.opts);
+  }
+}
+
+function schedulePointerRelease() {
+  if (pointerSafetyTimer !== null) {
+    window.clearTimeout(pointerSafetyTimer);
+    pointerSafetyTimer = null;
+  }
+  if (pointerReleaseTimer !== null) {
+    window.clearTimeout(pointerReleaseTimer);
+  }
+  pointerReleaseTimer = window.setTimeout(() => {
+    pointerReleaseTimer = null;
+    flushDeferredRefresh();
+  }, 80);
+}
+
+addManagedListener(
+  document,
+  'pointerdown',
+  () => {
+    if (isCleanedUp) return;
+    pointerDownActive = true;
+    if (focusRefreshTimer !== null) {
+      window.clearTimeout(focusRefreshTimer);
+      focusRefreshTimer = null;
+      if (state.surfaceMode === 'studio') {
+        deferRefresh('focus', {
+          includeHealth: state.activeTab === 'audit',
+          minAgeMs: 3000,
+        });
+      }
+    }
+    if (pointerReleaseTimer !== null) {
+      window.clearTimeout(pointerReleaseTimer);
+      pointerReleaseTimer = null;
+    }
+    if (pointerSafetyTimer !== null) {
+      window.clearTimeout(pointerSafetyTimer);
+    }
+    pointerSafetyTimer = window.setTimeout(() => {
+      pointerSafetyTimer = null;
+      flushDeferredRefresh();
+    }, 1500);
+  },
+  { capture: true, passive: true }
+);
+
+addManagedListener(
+  document,
+  'pointerup',
+  () => {
+    if (isCleanedUp || !pointerDownActive) return;
+    schedulePointerRelease();
+  },
+  { capture: true, passive: true }
+);
+
+addManagedListener(
+  document,
+  'pointercancel',
+  () => {
+    if (isCleanedUp || !pointerDownActive) return;
+    schedulePointerRelease();
+  },
+  { capture: true, passive: true }
+);
+
+addManagedListener(
+  document,
+  'click',
+  () => {
+    if (isCleanedUp) return;
+    if (pointerDownActive || pointerReleaseTimer !== null) {
+      schedulePointerRelease();
+    }
+  },
+  { capture: true, passive: true }
+);
+
+// === LIVE AUTO-REFRESH (STUDIO ONLY · POINTER-GUARDED · ZERO-LEAK) ===
+addManagedListener(document, 'visibilitychange', () => {
+  if (isCleanedUp || document.hidden || !state.connected) return;
+  if (state.surfaceMode !== 'studio') return;
+  maybeAutoRefresh('visibility', {
+    includeHealth: state.activeTab === 'audit',
+    minAgeMs: 3000,
+  });
 });
 
-window.addEventListener('focus', () => {
-  if (state.connected) {
+addManagedListener(window, 'focus', () => {
+  if (isCleanedUp || !state.connected) return;
+  if (state.surfaceMode !== 'studio') return;
+  if (pointerDownActive) {
+    deferRefresh('focus', {
+      includeHealth: state.activeTab === 'audit',
+      minAgeMs: 3000,
+    });
+    return;
+  }
+  if (focusRefreshTimer !== null) {
+    window.clearTimeout(focusRefreshTimer);
+  }
+  focusRefreshTimer = window.setTimeout(() => {
+    focusRefreshTimer = null;
+    if (isCleanedUp || !state.connected || state.surfaceMode !== 'studio') return;
     maybeAutoRefresh('focus', {
-      includeHealth: state.surfaceMode === 'studio' && state.activeTab === 'audit',
+      includeHealth: state.activeTab === 'audit',
       minAgeMs: 3000,
     });
-  }
+  }, 50);
 });
 
-window.setInterval(() => {
-  if (state.connected && state.surfaceMode === 'studio' && !document.hidden) {
+heartbeatTimer = window.setInterval(() => {
+  if (!isCleanedUp && state.connected && state.surfaceMode === 'studio' && !document.hidden) {
     maybeAutoRefresh('interval', { includeHealth: false, minAgeMs: 12000 });
   }
 }, 15000);
 
+addManagedListener(window, 'pagehide', () => {
+  cleanup();
+});
+
 // === SEP-1865 LIFECYCLE HANDLERS (REGISTERED BEFORE app.connect()) ===
 app.ontoolinput = ({ arguments: args } = {}) => {
+  if (isCleanedUp) return;
   if (args && typeof args === 'object') {
     if (typeof args.tab === 'string' && ['toggles', 'files', 'audit'].includes(args.tab)) {
       state.surfaceMode = 'studio';
@@ -2645,15 +3816,26 @@ app.ontoolinput = ({ arguments: args } = {}) => {
       const totalCount = (hasSinglePath ? 1 : 0) + itemsLen + pathsLen;
       if (args.layout === 'deck') {
         state.surfaceMode = 'studio';
+        state.layout = 'deck';
         state.activeTab = 'files';
         renderAll();
       } else if (args.layout === 'embed' || totalCount === 1) {
         state.surfaceMode = 'embed';
+        state.layout = 'embed';
         state.activeTab = 'files';
+        if (fallbackTimer !== null) {
+          window.clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
         renderAll();
       } else if (totalCount > 1 || args.layout === 'inline' || args.layout === 'compact') {
         state.surfaceMode = 'inline';
+        state.layout = args.layout === 'compact' ? 'compact' : 'inline';
         state.activeTab = 'files';
+        if (fallbackTimer !== null) {
+          window.clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
         renderAll();
       }
     }
@@ -2664,6 +3846,7 @@ app.ontoolinput = ({ arguments: args } = {}) => {
 };
 
 app.ontoolresult = (result) => {
+  if (isCleanedUp) return;
   setLoading(false);
   const payload = extractPayload(result);
   if (payload) {
@@ -2672,11 +3855,19 @@ app.ontoolresult = (result) => {
 };
 
 app.ontoolcancelled = () => {
+  if (isCleanedUp) return;
   setLoading(false);
 };
 
 app.onhostcontextchanged = (ctx) => {
+  if (isCleanedUp) return;
   applyHostTheme(ctx);
+  requestSizeSync();
+};
+
+app.onteardown = async () => {
+  cleanup();
+  return {};
 };
 
 // Initial synchronous render with clean defaults before handshake finishes.
@@ -2685,18 +3876,29 @@ renderAll();
 async function bootstrap() {
   try {
     await app.connect();
+    if (isCleanedUp) return;
     state.connected = true;
     const ctx = typeof app.getHostContext === 'function' ? app.getHostContext() : null;
     applyHostTheme(ctx);
+    syncResizeObserverAttachment();
+    requestSizeSync();
 
-    window.setTimeout(() => {
-      if (!state.hydrated && state.connected) {
-        refreshState({ includeHealth: true, silent: true });
-      }
-    }, 450);
+    if (!isCleanedUp && !state.hydrated && state.surfaceMode === 'studio') {
+      fallbackTimer = window.setTimeout(() => {
+        fallbackTimer = null;
+        if (!isCleanedUp && !state.hydrated && state.connected && state.surfaceMode === 'studio') {
+          refreshState({ includeHealth: true, silent: true });
+        }
+      }, 450);
+    }
+
+    await drainPreConnectQueue();
   } catch (err) {
-    setLoading(false);
-    showToast(`Не удалось подключиться к хосту MCP App: ${err.message}`, 'danger', 4500);
+    releasePreConnectQueueOnError();
+    if (!isCleanedUp) {
+      setLoading(false);
+      showToast(`Не удалось подключиться к хосту MCP App: ${err.message}`, 'danger', 4500);
+    }
   }
 }
 

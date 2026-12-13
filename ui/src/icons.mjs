@@ -64,6 +64,52 @@ export const PHOSPHOR_ICONS = Object.freeze([
 
 export const PHOSPHOR_ICON_COUNT = PHOSPHOR_ICONS.length;
 
+/**
+ * Minimal locked subset of 25 Phosphor icon symbol IDs needed by the lightweight
+ * chat card UI (`ui/dist/harness_card.html`). Every ID MUST exist in PHOSPHOR_ICONS.
+ */
+export const CARD_PHOSPHOR_ICON_IDS = Object.freeze([
+  'i-app-window',
+  'i-terminal',
+  'i-file-code',
+  'i-file-text',
+  'i-image',
+  'i-film',
+  'i-archive',
+  'i-folder-open',
+  'i-folder',
+  'i-file',
+  'i-play',
+  'i-edit-3',
+  'i-external-link',
+  'i-folder-reveal',
+  'i-copy',
+  'i-check',
+  'i-eye',
+  'i-panel-right',
+  'i-alert-triangle',
+  'i-shield-alert',
+  'i-shield-check',
+  'i-x',
+  'i-search',
+  'i-pin',
+  'i-trash-2',
+]);
+
+export const CARD_PHOSPHOR_ICON_COUNT = CARD_PHOSPHOR_ICON_IDS.length;
+
+const PHOSPHOR_BY_ID = new Map(PHOSPHOR_ICONS.map((entry) => [entry.id, entry]));
+
+const CARD_PHOSPHOR_ICONS = Object.freeze(
+  CARD_PHOSPHOR_ICON_IDS.map((id) => {
+    const entry = PHOSPHOR_BY_ID.get(id);
+    if (!entry) {
+      throw new Error(`Unknown card Phosphor icon id: ${id}`);
+    }
+    return entry;
+  })
+);
+
 const SVG_WRAPPER_RE = /^<svg\b[^>]*>([\s\S]*?)<\/svg>$/i;
 const SVG_GEOMETRY_RE = /<(?:path|rect|circle|ellipse|line|polyline|polygon|g)\b/i;
 
@@ -79,7 +125,7 @@ function extractSvgInner(svgSource, label) {
     throw new Error(`Invalid Phosphor SVG wrapper in ${label}`);
   }
 
-  const inner = match[1].trim();
+  const inner = match[1].replace(/>\s+</g, '><').trim();
   if (!inner || !SVG_GEOMETRY_RE.test(inner)) {
     throw new Error(`Empty or non-geometric Phosphor SVG inner content in ${label}`);
   }
@@ -89,13 +135,9 @@ function extractSvgInner(svgSource, label) {
   return inner;
 }
 
-/**
- * Compile all 51 locked Phosphor SVG symbols (30 Duotone + 21 Regular)
- * from `<uiDir>/node_modules/@phosphor-icons/core/assets/` into an inline SVG sprite.
- */
-export function buildPhosphorSprite(uiDir) {
+function compilePhosphorSprite(uiDir, entries, fnName) {
   if (!uiDir || typeof uiDir !== 'string') {
-    throw new Error('buildPhosphorSprite(uiDir) requires a valid ui directory path');
+    throw new Error(`${fnName} requires a valid ui directory path`);
   }
 
   const assetsRoot = path.join(uiDir, 'node_modules', '@phosphor-icons', 'core', 'assets');
@@ -108,7 +150,7 @@ export function buildPhosphorSprite(uiDir) {
   const seenIds = new Set();
   const symbols = [];
 
-  for (const entry of PHOSPHOR_ICONS) {
+  for (const entry of entries) {
     if (seenIds.has(entry.id)) {
       throw new Error(`Duplicate Phosphor symbol id: ${entry.id}`);
     }
@@ -125,11 +167,21 @@ export function buildPhosphorSprite(uiDir) {
     symbols.push(`<symbol id="${entry.id}" viewBox="0 0 256 256" fill="currentColor">${inner}</symbol>`);
   }
 
-  return (
-    `<svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">\n` +
-    `<defs>\n` +
-    `${symbols.join('\n')}\n` +
-    `</defs>\n` +
-    `</svg>`
-  );
+  return `<svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>${symbols.join('')}</defs></svg>`;
+}
+
+/**
+ * Compile all 51 locked Phosphor SVG symbols (30 Duotone + 21 Regular)
+ * from `<uiDir>/node_modules/@phosphor-icons/core/assets/` into an inline SVG sprite.
+ */
+export function buildPhosphorSprite(uiDir) {
+  return compilePhosphorSprite(uiDir, PHOSPHOR_ICONS, 'buildPhosphorSprite(uiDir)');
+}
+
+/**
+ * Compile the minimal 25-symbol card Phosphor SVG sprite
+ * from `<uiDir>/node_modules/@phosphor-icons/core/assets/` for `harness_card.html`.
+ */
+export function buildCardPhosphorSprite(uiDir) {
+  return compilePhosphorSprite(uiDir, CARD_PHOSPHOR_ICONS, 'buildCardPhosphorSprite(uiDir)');
 }

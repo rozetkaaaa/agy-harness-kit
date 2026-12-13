@@ -8,7 +8,8 @@ Stdlib-only (compatible with `python -S`). Validates:
   4. rules/AGENTS.md (exists, < 4,000 bytes, plain markdown without YAML frontmatter)
   5. hooks.json (valid JSON, 6 events, existing scripts, no ${PLUGIN_ROOT} in command)
   6. mcp_config.json (valid JSON, harness server, ${PLUGIN_ROOT}/${PLUGIN_DATA}, 0 leaks)
-  7. ui/dist/harness_app.html (< 10 MiB, 0 external script/link/@import, 0 UI emojis, inline SVG)
+  7. ui/dist/harness_app.html (< 10 MiB) & ui/dist/harness_card.html (< 60 KiB)
+     (0 external script/link/@import, 0 UI emojis, inline <script> & inline <svg>)
   8. Full portability & privacy scan (excl. node_modules: 0 user paths/usernames, 0 runtime leaks)
   9. Structure & Core API (all 31 v2.1 Contract Section 2 exports under `python -S`)
  10. All 4 unittest suites (test_harness_core.py, test_hook_runner.py, test_updater.py, test_mcp_server.py)
@@ -147,6 +148,18 @@ ALLOWED_UPDATE_HOSTS = frozenset(
 
 RULES_MAX_BYTES = 4_000
 HTML_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB
+CARD_HTML_MAX_BYTES = 60 * 1024  # 60 KiB hard cap for fast inline card
+
+UI_SCAN_FILES = (
+    "ui/dist/harness_app.html",
+    "ui/dist/harness_card.html",
+    "ui/src/template.html",
+    "ui/src/app.js",
+    "ui/src/card.html",
+    "ui/src/card.js",
+    "ui/src/mcp_card_client.js",
+    "ui/src/card.css",
+)
 
 SKIP_DIRS = frozenset({"node_modules", "__pycache__", ".git", ".venv", "venv"})
 FORBIDDEN_LEAKED_FILENAMES = frozenset(
@@ -1031,67 +1044,99 @@ def check_mcp_config(
 
 
 def check_ui_bundle(plugin_root: Path) -> dict[str, Any]:
-    html_path = plugin_root / "ui" / "dist" / "harness_app.html"
-    if not html_path.is_file():
-        return _make_result(
-            "ui_bundle",
-            False,
-            "ui/dist/harness_app.html is missing",
-            {"path": "ui/dist/harness_app.html"},
-        )
+    bundle_specs = (
+        ("harness_app.html", "ui/dist/harness_app.html", HTML_MAX_BYTES, "10 MiB"),
+        ("harness_card.html", "ui/dist/harness_card.html", CARD_HTML_MAX_BYTES, "60 KiB"),
+    )
+
+    ext_script_re = re.compile(
+        r"""<script\b[^>]*\bsrc\s*=\s*["']\s*(?:https?:)?//[^"']+["']""",
+        flags=re.IGNORECASE,
+    )
+    ext_link_re = re.compile(
+        r"""<link\b[^>]*\bhref\s*=\s*["']\s*(?:https?:)?//[^"']+["']""",
+        flags=re.IGNORECASE,
+    )
+    ext_import_re = re.compile(
+        r"""@import\s+(?:url\(\s*)?["']?\s*(?:https?:)?//[^"'\s)]+""",
+        flags=re.IGNORECASE,
+    )
 
     errors: list[str] = []
-    raw_bytes = html_path.read_bytes()
-    size_bytes = len(raw_bytes)
+    bundles_info: dict[str, dict[str, Any]] = {}
+    total_ext_scripts = 0
+    total_ext_links = 0
+    total_ext_imports = 0
+    scanned_external_files: set[str] = set()
 
-    if size_bytes == 0:
-        errors.append("ui/dist/harness_app.html is empty")
-    if size_bytes >= HTML_MAX_BYTES:
-        errors.append(
-            f"ui/dist/harness_app.html is {size_bytes} bytes (must be < {HTML_MAX_BYTES} bytes / 10 MiB)"
-        )
+    for key, rel_path, limit_bytes, limit_label in bundle_specs:
+        html_path = plugin_root / rel_path
+        if not html_path.is_file():
+            errors.append(f"{rel_path} is missing")
+            bundles_info[key] = {
+                "path": rel_path,
+                "exists": False,
+                "bytes": 0,
+                "kib": 0.0,
+                "limit_bytes": limit_bytes,
+            }
+            continue
 
-    try:
-        html = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        return _make_result(
-            "ui_bundle",
-            False,
-            f"ui/dist/harness_app.html is not valid UTF-8: {exc}",
-            {"bytes": size_bytes},
-        )
+        raw_bytes = html_path.read_bytes()
+        size_bytes = len(raw_bytes)
+        kib = size_bytes / 1024
+        bundles_info[key] = {
+            "path": rel_path,
+            "exists": True,
+            "bytes": size_bytes,
+            "kib": round(kib, 2),
+            "limit_bytes": limit_bytes,
+        }
 
-    ext_scripts = re.findall(
-        r"""<script\b[^>]*\bsrc\s*=\s*["']\s*(?:https?:)?//[^"']+["']""",
-        html,
-        flags=re.IGNORECASE,
-    )
-    ext_links = re.findall(
-        r"""<link\b[^>]*\bhref\s*=\s*["']\s*(?:https?:)?//[^"']+["']""",
-        html,
-        flags=re.IGNORECASE,
-    )
-    ext_imports = re.findall(
-        r"""@import\s+(?:url\(\s*)?["']?\s*(?:https?:)?//[^"'\s)]+""",
-        html,
-        flags=re.IGNORECASE,
-    )
+        if size_bytes == 0:
+            errors.append(f"{rel_path} is empty")
+        if size_bytes >= limit_bytes:
+            errors.append(
+                f"{rel_path} is {size_bytes} bytes ({kib:.1f} KiB; must be < {limit_bytes} bytes / {limit_label})"
+            )
 
-    if ext_scripts:
-        errors.append(f"Found {len(ext_scripts)} external <script src=http...> tag(s)")
-    if ext_links:
-        errors.append(f"Found {len(ext_links)} external <link href=http...> tag(s)")
-    if ext_imports:
-        errors.append(f"Found {len(ext_imports)} external CSS @import http... rule(s)")
+        try:
+            html = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            errors.append(f"{rel_path} is not valid UTF-8: {exc}")
+            continue
 
-    if not re.search(r"<script\b", html, flags=re.IGNORECASE):
-        errors.append("ui/dist/harness_app.html has no inline <script> tag")
-    if not re.search(r"<svg\b", html, flags=re.IGNORECASE):
-        errors.append("ui/dist/harness_app.html has no inline <svg> icons (v2.0 Lucide SVG required)")
+        scanned_external_files.add(rel_path)
+        ext_scripts = ext_script_re.findall(html)
+        ext_links = ext_link_re.findall(html)
+        ext_imports = ext_import_re.findall(html)
+        total_ext_scripts += len(ext_scripts)
+        total_ext_links += len(ext_links)
+        total_ext_imports += len(ext_imports)
 
-    # Zero-Emoji Production UI Law (Contract v2.0 Section 0.4)
+        if ext_scripts:
+            errors.append(
+                f"{rel_path}: found {len(ext_scripts)} external <script src=http...> tag(s)"
+            )
+        if ext_links:
+            errors.append(
+                f"{rel_path}: found {len(ext_links)} external <link href=http...> tag(s)"
+            )
+        if ext_imports:
+            errors.append(
+                f"{rel_path}: found {len(ext_imports)} external CSS @import http... rule(s)"
+            )
+
+        if not re.search(r"<script\b", html, flags=re.IGNORECASE):
+            errors.append(f"{rel_path} has no inline <script> tag")
+        if not re.search(r"<svg\b", html, flags=re.IGNORECASE):
+            errors.append(
+                f"{rel_path} has no inline <svg> icons (inline SVG sprite required)"
+            )
+
+    # Zero-Emoji Production UI Law & zero external URLs across dist + source UI files
     emoji_hits: list[str] = []
-    for rel_ui in ("ui/dist/harness_app.html", "ui/src/template.html", "ui/src/app.js"):
+    for rel_ui in UI_SCAN_FILES:
         fp = plugin_root / rel_ui
         if not fp.is_file():
             continue
@@ -1099,18 +1144,42 @@ def check_ui_bundle(plugin_root: Path) -> dict[str, Any]:
             content = fp.read_text(encoding="utf-8")
         except OSError:
             continue
+
+        if rel_ui not in scanned_external_files:
+            src_scripts = ext_script_re.findall(content)
+            src_links = ext_link_re.findall(content)
+            src_imports = ext_import_re.findall(content)
+            total_ext_scripts += len(src_scripts)
+            total_ext_links += len(src_links)
+            total_ext_imports += len(src_imports)
+            if src_scripts:
+                errors.append(
+                    f"{rel_ui}: found {len(src_scripts)} external <script src=http...> tag(s)"
+                )
+            if src_links:
+                errors.append(
+                    f"{rel_ui}: found {len(src_links)} external <link href=http...> tag(s)"
+                )
+            if src_imports:
+                errors.append(
+                    f"{rel_ui}: found {len(src_imports)} external CSS @import http... rule(s)"
+                )
+
         found_chars = sorted({f"U+{ord(c):04X}" for c in UI_EMOJI_RE.findall(content)})
         if found_chars:
             emoji_hits.append(f"{rel_ui}: {found_chars[:8]}")
     if emoji_hits:
         errors.append(
-            f"Zero-Emoji UI violation (use inline Lucide SVG icons): {'; '.join(emoji_hits)}"
+            f"Zero-Emoji UI violation (use inline SVG icons): {'; '.join(emoji_hits)}"
         )
 
+    app_info = bundles_info["harness_app.html"]
+    card_info = bundles_info["harness_card.html"]
     passed = len(errors) == 0
-    kib = size_bytes / 1024
     summary = (
-        f"Valid standalone HTML ({kib:.1f} KiB < 10 MiB, 0 external URLs, 0 UI emojis, inline SVG present)"
+        f"Valid standalone HTML bundles "
+        f"(app={app_info['kib']:.1f} KiB < 10 MiB, card={card_info['kib']:.1f} KiB < 60 KiB, "
+        f"0 external URLs, 0 UI emojis, inline SVG present)"
         if passed
         else "; ".join(errors)
     )
@@ -1119,12 +1188,19 @@ def check_ui_bundle(plugin_root: Path) -> dict[str, Any]:
         passed,
         summary,
         {
-            "bytes": size_bytes,
-            "kib": round(kib, 2),
+            "bytes": app_info["bytes"],
+            "kib": app_info["kib"],
             "limit_bytes": HTML_MAX_BYTES,
-            "external_scripts": len(ext_scripts),
-            "external_links": len(ext_links),
-            "external_imports": len(ext_imports),
+            "app_bytes": app_info["bytes"],
+            "app_kib": app_info["kib"],
+            "app_limit_bytes": HTML_MAX_BYTES,
+            "card_bytes": card_info["bytes"],
+            "card_kib": card_info["kib"],
+            "card_limit_bytes": CARD_HTML_MAX_BYTES,
+            "bundles": bundles_info,
+            "external_scripts": total_ext_scripts,
+            "external_links": total_ext_links,
+            "external_imports": total_ext_imports,
             "emoji_violations": emoji_hits,
             "errors": errors,
         },
@@ -1212,7 +1288,7 @@ def check_portability_scan(
             is_test_or_doc = (
                 fname.startswith("test_")
                 or fpath.suffix.lower() in {".md", ".txt"}
-                or rel == "ui/dist/harness_app.html"
+                or rel in {"ui/dist/harness_app.html", "ui/dist/harness_card.html"}
             )
 
             for lineno, line in enumerate(text.splitlines(), start=1):

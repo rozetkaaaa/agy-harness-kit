@@ -2033,21 +2033,50 @@ def detect_epistemic_failure(
 _INVALID_WIN_CHARS_RE = re.compile(r'[\x00-\x1f<>"|?*]')
 _DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:(?:[\\/]|$)")
 _UNC_PATH_RE = re.compile(r"^\\\\[^\\/:*?\"<>|]+\\[^\\/:*?\"<>|]+")
-_LINE_ANCHOR_RE = re.compile(r"#L\d+(?:-L?\d+)?$", re.IGNORECASE)
+_LINE_ANCHOR_RE = re.compile(r"(?<![\\/\s])#L\d+(?:-L?\d+)?$", re.IGNORECASE)
+_HAS_FILE_EXT_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,9}$")
+_EXTENDED_LOCAL_DRIVE_RE = re.compile(r"^\\\\\?\\([A-Za-z]:\\.*)$")
+_URI_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z](?::|%3[Aa])(?:/|\\|$)")
+
+
+def _strip_path_wrappers(raw: str) -> str:
+    s = raw.strip()
+    for left, right in (('"', '"'), ("'", "'"), ("`", "`"), ("<", ">")):
+        if len(s) >= 2 and s[0] == left and s[-1] == right:
+            s = s[1:-1].strip()
+            break
+    return s
+
+
+def _strip_file_uri_fragment_and_query(uri: str) -> str:
+    """Strip URI #fragment (incl. #L10-L20 line anchors) and ?query from file:// URIs
+    without truncating unencoded '#' characters inside directory or file names
+    (e.g. ``file:///C:/Work/C#/Program.cs`` or ``file:///C:/Work/report #1.md``).
+    """
+    body = _LINE_ANCHOR_RE.sub("", uri)
+    while "#" in body:
+        head, frag = body.rsplit("#", 1)
+        if "?" in head:
+            body = head
+            continue
+        if "/" in frag or "\\" in frag:
+            break
+        head_leaf = head.replace("\\", "/").rsplit("/", 1)[-1]
+        if head_leaf.endswith((" ", "\t")) or head_leaf.lower().endswith("%20"):
+            break
+        if not _HAS_FILE_EXT_RE.search(head_leaf) and _HAS_FILE_EXT_RE.search(frag):
+            break
+        body = head
+    if "?" in body:
+        body = body.split("?", 1)[0]
+    return body
 
 
 def normalize_windows_path(raw: str) -> str | None:
     """Normalize a Windows path or file:/// URI to canonical Windows path."""
     if not isinstance(raw, str):
         return None
-    s = raw.strip()
-    if not s:
-        return None
-
-    for left, right in (('"', '"'), ("'", "'"), ("`", "`"), ("<", ">")):
-        if len(s) >= 2 and s[0] == left and s[-1] == right:
-            s = s[1:-1].strip()
-            break
+    s = _strip_path_wrappers(raw)
     if not s:
         return None
 
@@ -2058,11 +2087,13 @@ def normalize_windows_path(raw: str) -> str | None:
     if lower.startswith("file://"):
         from urllib.parse import unquote
 
-        uri_body = s.split("#", 1)[0].split("?", 1)[0]
+        uri_body = _strip_file_uri_fragment_and_query(s)
         rest = uri_body[7:]
         if rest.lower().startswith("localhost/"):
             rest = rest[len("localhost"):]
-        if rest.startswith("/"):
+        elif rest.lower().startswith("/localhost/"):
+            rest = rest[len("/localhost"):]
+        if rest.startswith("/") or _URI_DRIVE_PREFIX_RE.match(rest):
             decoded = unquote(rest.lstrip("/"))
             if not re.match(r"^[A-Za-z]:", decoded):
                 return None
@@ -2073,6 +2104,9 @@ def normalize_windows_path(raw: str) -> str | None:
                 return None
             s = "\\\\" + decoded.replace("/", "\\")
     else:
+        ext_match = _EXTENDED_LOCAL_DRIVE_RE.match(s)
+        if ext_match:
+            s = ext_match.group(1)
         s = _LINE_ANCHOR_RE.sub("", s)
         s = s.replace("/", "\\")
 
@@ -2097,27 +2131,53 @@ def normalize_windows_path(raw: str) -> str | None:
 
 
 def path_to_file_uri(win_path: str) -> str:
-    """Convert a Windows path to RFC 8089 percent-encoded file:///C:/... URI."""
-    from urllib.parse import quote
+    """Convert a Windows path to RFC 8089 percent-encoded file:///C:/... URI.
+
+    Percent-encodes spaces, UTF-8 non-ASCII (Cyrillic), and URI-reserved characters
+    (including '#', '%', '?', '[', ']', '+', parentheses) while keeping the Windows
+    drive colon (``C:``) and path separators (``/``) unencoded so Antigravity's
+    ``com.google.antigravity/toggle-aux-pane`` URI parser never truncates at '#' or '?'.
+    """
+    if not isinstance(win_path, str):
+        return ""
+    from urllib.parse import quote, unquote
 
     norm = normalize_windows_path(win_path)
-    target = norm if norm is not None else win_path.strip()
+    if norm is not None:
+        target = norm
+    else:
+        target = _strip_path_wrappers(win_path)
+        if not target:
+            return ""
+        if target.lower().startswith("file://"):
+            rest = target[7:]
+            if rest.lower().startswith("localhost/"):
+                rest = rest[len("localhost"):]
+            elif rest.lower().startswith("/localhost/"):
+                rest = rest[len("/localhost"):]
+            if rest.startswith("/") or _URI_DRIVE_PREFIX_RE.match(rest):
+                target = unquote(rest.lstrip("/"))
+            else:
+                decoded_unc = unquote(rest)
+                return "file://" + quote(decoded_unc.replace("\\", "/"), safe="/", encoding="utf-8")
+
     if target.startswith("\\\\"):
         posix_unc = target.lstrip("\\").replace("\\", "/")
-        return "file://" + quote(posix_unc, safe="/")
+        return "file://" + quote(posix_unc, safe="/", encoding="utf-8")
+
     posix = target.replace("\\", "/")
-    if len(posix) >= 2 and posix[1] == ":":
+    if len(posix) >= 2 and posix[0].isalpha() and posix[1] == ":":
         drive = posix[0].upper() + ":"
         rest = posix[2:]
         if not rest.startswith("/"):
             rest = "/" + rest
-        return f"file:///{drive}{quote(rest, safe='/')}"
-    return "file:///" + quote(posix.lstrip("/"), safe="/:")
+        return f"file:///{drive}{quote(rest, safe='/', encoding='utf-8')}"
+    return "file:///" + quote(posix.lstrip("/"), safe="/", encoding="utf-8")
 
 
 def classify_file(win_path: str) -> dict[str, object]:
     """Classify a Windows file/folder path into the Contract item shape."""
-    raw_stripped = (win_path or "").strip()
+    raw_stripped = _strip_path_wrappers(win_path) if isinstance(win_path, str) else ""
     trailing_sep = raw_stripped.endswith(("\\", "/"))
     norm = normalize_windows_path(win_path) or raw_stripped
 

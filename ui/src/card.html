@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Antigravity Harness Card</title>
+<!-- INLINE_TOKENS_CSS -->
+<!-- INLINE_STYLES_CSS -->
+</head>
+<body>
+<!-- INLINE_SVG_SPRITE -->
+<div class="card-shell" id="cardRoot" data-surface="pending">
+<div class="card-skeleton pending-only" id="cardSkeleton" role="status" aria-busy="true" aria-label="Загрузка карточки файла"><span class="skel-ic" aria-hidden="true"></span><span class="skel-body" aria-hidden="true"><span class="skel-line skel-title"></span><span class="skel-line skel-sub"></span></span><span class="skel-btn" aria-hidden="true"></span></div>
+<section class="embed-surface embed-only" id="embedSurface" aria-label="Карточка файла"><div class="embed-slot" id="embedFileSlot"></div></section>
+<section class="inline-card inline-only" id="inlineSurface" aria-label="Контекстная карточка файлов">
+<div class="inline-head">
+<div class="inline-head-left"><span class="inline-head-ic" aria-hidden="true"><svg class="ic ic-14"><use href="#i-folder-open"/></svg></span><span class="inline-title" id="inlineTitle">Файлы ответа</span><span class="count-pill" id="inlineCountBadge">0</span></div>
+<button type="button" class="btn btn-xs btn-ghost" id="btnExpandDeck" title="Показать все файлы File Deck"><svg class="ic ic-14" aria-hidden="true"><use href="#i-panel-right"/></svg><span>Все файлы</span></button>
+</div>
+<div class="inline-scroll"><div class="file-rows-box" id="inlineFileList"></div></div>
+</section>
+<section class="inline-card deck-only" id="deckSurface" aria-label="Список файлов File Deck">
+<div class="inline-head">
+<div class="inline-head-left"><span class="inline-head-ic" aria-hidden="true"><svg class="ic ic-14"><use href="#i-folder-open"/></svg></span><span class="inline-title" id="deckTitle">File Deck</span><span class="count-pill" id="deckCountBadge">0</span></div>
+<div class="inline-head-actions">
+<button type="button" class="btn btn-xs btn-ghost hidden" id="btnCollapseDeck" title="Вернуться к компактной карточке"><span>Свернуть</span></button>
+<button type="button" class="icon-btn is-danger" id="btnDeckClearUnpinned" title="Очистить незакреплённые" aria-label="Очистить незакреплённые"><svg class="ic ic-14" aria-hidden="true"><use href="#i-trash-2"/></svg></button>
+</div>
+</div>
+<div class="deck-toolbar">
+<div class="search-wrap"><svg class="ic ic-14 search-ic" aria-hidden="true"><use href="#i-search"/></svg><input type="search" class="text-input" id="deckSearchInput" placeholder="Поиск по названию, роли или пути..." aria-label="Поиск файлов" /></div>
+<div class="chips" id="deckCategoryChips" role="group" aria-label="Категории файлов"><button type="button" class="chip-btn active" data-cat="all">Все</button><button type="button" class="chip-btn" data-cat="code">Код</button><button type="button" class="chip-btn" data-cat="document">Документы</button><button type="button" class="chip-btn" data-cat="script">Скрипты</button><button type="button" class="chip-btn" data-cat="media">Медиа</button><button type="button" class="chip-btn" data-cat="folder">Папки</button></div>
+</div>
+<div class="inline-scroll"><div class="file-rows-box" id="deckFileList"></div></div>
+</section>
+</div>
+<!-- INLINE_APP_SCRIPT -->
+</body>
+</html>

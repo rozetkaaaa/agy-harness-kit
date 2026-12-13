@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -64,6 +65,21 @@ _FALLBACK_BINARY_EXEC_EXTS: frozenset[str] = frozenset(
 )
 
 _SW_SHOWNORMAL = 1
+_SW_RESTORE = 9
+_ASFW_ANY = 0xFFFFFFFF
+_HWND_TOPMOST = -1
+_HWND_NOTOPMOST = -2
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_SHOWWINDOW = 0x0040
+_SEE_MASK_NOCLOSEPROCESS = 0x00000040
+_COINIT_APARTMENTTHREADED = 0x00000002
+_S_OK = 0
+_S_FALSE = 1
+_ERROR_ACCESS_DENIED = 5
+_ERROR_CANCELLED = 1223
+_FOREGROUND_POLL_TIMEOUT_SEC = 0.60
+_FOREGROUND_POLL_INTERVAL_SEC = 0.04
 _STARTF_USESHOWWINDOW = 0x00000001
 _SE_ERR_ACCESSDENIED = 5
 _SHELLEXECUTE_ERRORS: dict[int, str] = {
@@ -276,6 +292,367 @@ def _shownormal_startupinfo() -> Any:
     return si
 
 
+class SHELLEXECUTEINFOW(ctypes.Structure):
+    """Win32 SHELLEXECUTEINFOW structure (112 bytes on x64, 60 bytes on x86)."""
+
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("fMask", wintypes.ULONG),
+        ("hwnd", wintypes.HWND),
+        ("lpVerb", wintypes.LPCWSTR),
+        ("lpFile", wintypes.LPCWSTR),
+        ("lpParameters", wintypes.LPCWSTR),
+        ("lpDirectory", wintypes.LPCWSTR),
+        ("nShow", ctypes.c_int),
+        ("hInstApp", wintypes.HINSTANCE),
+        ("lpIDList", ctypes.c_void_p),
+        ("lpClass", wintypes.LPCWSTR),
+        ("hkeyClass", wintypes.HKEY),
+        ("dwHotKey", wintypes.DWORD),
+        ("hMonitor", wintypes.HANDLE),
+        ("hProcess", wintypes.HANDLE),
+    ]
+
+
+def _allow_set_foreground_window() -> bool:
+    """Best-effort Win32 AllowSetForegroundWindow(ASFW_ANY) before launching a GUI window."""
+    if os.name != "nt":
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        allow_fn = user32.AllowSetForegroundWindow
+        allow_fn.argtypes = [wintypes.DWORD]
+        allow_fn.restype = wintypes.BOOL
+        return bool(allow_fn(_ASFW_ANY))
+    except Exception:
+        return False
+
+
+def _snapshot_top_hwnds(class_name: str) -> set[int]:
+    """Snapshot visible top-level HWNDs matching ``class_name`` (non-raising, <5ms)."""
+    if os.name != "nt" or not isinstance(class_name, str) or not class_name.strip():
+        return set()
+    target_lower = class_name.strip().lower()
+    found: set[int] = set()
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [enum_proc_t, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetClassNameW.restype = ctypes.c_int
+
+        buf = ctypes.create_unicode_buffer(256)
+
+        def _cb(hwnd: int, _lparam: int) -> bool:
+            try:
+                if hwnd and user32.IsWindowVisible(hwnd):
+                    n = user32.GetClassNameW(hwnd, buf, 256)
+                    if n > 0 and buf.value.lower() == target_lower:
+                        found.add(int(hwnd))
+            except Exception:
+                pass
+            return True
+
+        cb = enum_proc_t(_cb)
+        user32.EnumWindows(cb, 0)
+    except Exception:
+        return set()
+    return found
+
+
+def _bring_hwnd_to_foreground(hwnd: int) -> bool:
+    """Safely restore and raise a Win32 window above the background MCP host.
+
+    Never raises unhandled exceptions. If direct SetForegroundWindow is blocked
+    by Windows Foreground Lock, applies a bounded AttachThreadInput fallback
+    (guaranteed detach in finally) and, if needed, a TOPMOST -> NOTOPMOST bump
+    (guaranteed revert in finally) so the launched app surfaces on the first click.
+    """
+    if os.name != "nt" or not isinstance(hwnd, int) or isinstance(hwnd, bool) or hwnd <= 0:
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        user32.IsWindow.argtypes = [wintypes.HWND]
+        user32.IsWindow.restype = wintypes.BOOL
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.IsIconic.restype = wintypes.BOOL
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.BringWindowToTop.argtypes = [wintypes.HWND]
+        user32.BringWindowToTop.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+        user32.AllowSetForegroundWindow.restype = wintypes.BOOL
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [
+            wintypes.HWND,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.AttachThreadInput.argtypes = [
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.BOOL,
+        ]
+        user32.AttachThreadInput.restype = wintypes.BOOL
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        kernel32.GetCurrentThreadId.argtypes = []
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+        target_hwnd = wintypes.HWND(hwnd)
+        if not user32.IsWindow(target_hwnd):
+            return False
+
+        if user32.IsIconic(target_hwnd):
+            user32.ShowWindow(target_hwnd, _SW_RESTORE)
+
+        user32.AllowSetForegroundWindow(_ASFW_ANY)
+        user32.BringWindowToTop(target_hwnd)
+        if user32.SetForegroundWindow(target_hwnd):
+            return True
+
+        # Fallback 1: bounded AttachThreadInput to current foreground thread
+        fg_hwnd = user32.GetForegroundWindow()
+        fg_tid = int(user32.GetWindowThreadProcessId(fg_hwnd, None) or 0) if fg_hwnd else 0
+        cur_tid = int(kernel32.GetCurrentThreadId() or 0)
+        target_tid = int(user32.GetWindowThreadProcessId(target_hwnd, None) or 0)
+
+        attached_fg = False
+        attached_target = False
+        try:
+            if fg_tid and cur_tid and fg_tid != cur_tid:
+                attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+            if target_tid and cur_tid and target_tid != cur_tid and target_tid != fg_tid:
+                attached_target = bool(user32.AttachThreadInput(cur_tid, target_tid, True))
+            user32.BringWindowToTop(target_hwnd)
+            if user32.SetForegroundWindow(target_hwnd):
+                return True
+        finally:
+            if attached_target:
+                try:
+                    user32.AttachThreadInput(cur_tid, target_tid, False)
+                except Exception:
+                    pass
+            if attached_fg:
+                try:
+                    user32.AttachThreadInput(cur_tid, fg_tid, False)
+                except Exception:
+                    pass
+
+        # Fallback 2: brief TOPMOST -> NOTOPMOST Z-order surface (always reverted)
+        flags = _SWP_NOMOVE | _SWP_NOSIZE | _SWP_SHOWWINDOW
+        topped = bool(
+            user32.SetWindowPos(
+                target_hwnd,
+                wintypes.HWND(_HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                flags,
+            )
+        )
+        try:
+            user32.BringWindowToTop(target_hwnd)
+            fg_ok = bool(user32.SetForegroundWindow(target_hwnd))
+        finally:
+            if topped:
+                try:
+                    user32.SetWindowPos(
+                        target_hwnd,
+                        wintypes.HWND(_HWND_NOTOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        flags,
+                    )
+                except Exception:
+                    pass
+        return fg_ok or topped
+    except Exception:
+        return False
+
+
+def _title_matches_hint(title: str, hint: str) -> bool:
+    """Return True when a top-level Explorer/editor window title matches a folder/file hint."""
+    t = title.strip().lower()
+    h = hint.strip().lower()
+    if not t or not h:
+        return False
+    # Drive root like "C:\" or "C:" -> match "(c:)" in "Local Disk (C:)" / "Локальный диск (C:)"
+    if len(h) in (2, 3) and h[0].isalpha() and h[1] == ":" and (len(h) == 2 or h[2] in ("\\", "/")):
+        drive = h[:2]
+        return f"({drive})" in t or t == f"{drive}\\" or t.startswith(f"{drive}\\ ")
+    if t == h:
+        return True
+    if t.startswith(
+        (
+            f"{h} -",
+            f"{h} —",
+            f"{h} –",
+            f"{h} (",
+            f"*{h} -",
+            f"*{h} —",
+            f"*{h} –",
+        )
+    ):
+        return True
+    # Windows Explorer "Display full path in title bar" mode
+    if f"\\{h}" in t and (
+        t.endswith(f"\\{h}")
+        or f"\\{h} -" in t
+        or f"\\{h} —" in t
+        or f"\\{h} –" in t
+    ):
+        return True
+    return False
+
+
+def _nudge_process_foreground_async(
+    pid: int | None = None,
+    *,
+    class_names: tuple[str, ...] = (),
+    before_hwnds: set[int] | None = None,
+    title_hint: str | None = None,
+    timeout_sec: float = _FOREGROUND_POLL_TIMEOUT_SEC,
+) -> None:
+    """Spawn a short-lived daemon thread to raise a newly launched window non-blockingly.
+
+    Never blocks the MCP response thread (<1ms to spawn) and never raises exceptions.
+    Polls in 40ms steps up to ``timeout_sec`` (default 600ms) for a visible top-level
+    window matching ``pid`` or a new/matching window in ``class_names``.
+    """
+    if os.name != "nt":
+        return
+    valid_pid = pid if (isinstance(pid, int) and not isinstance(pid, bool) and pid > 0) else None
+    classes_lower = tuple(
+        c.strip().lower() for c in class_names if isinstance(c, str) and c.strip()
+    )
+    if valid_pid is None and not classes_lower:
+        return
+
+    before_set = frozenset(
+        h for h in (before_hwnds or ()) if isinstance(h, int) and not isinstance(h, bool)
+    )
+    hint_clean = title_hint.strip() if isinstance(title_hint, str) and title_hint.strip() else ""
+    budget = min(max(float(timeout_sec), 0.05), 0.90)
+
+    def _worker() -> None:
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            user32.EnumWindows.argtypes = [enum_proc_t, wintypes.LPARAM]
+            user32.EnumWindows.restype = wintypes.BOOL
+            user32.IsWindowVisible.argtypes = [wintypes.HWND]
+            user32.IsWindowVisible.restype = wintypes.BOOL
+            user32.GetWindowThreadProcessId.argtypes = [
+                wintypes.HWND,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+            user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            user32.GetClassNameW.restype = ctypes.c_int
+            user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+            user32.GetWindowTextLengthW.restype = ctypes.c_int
+            user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            user32.GetWindowTextW.restype = ctypes.c_int
+
+            cls_buf = ctypes.create_unicode_buffer(256)
+            title_buf = ctypes.create_unicode_buffer(512)
+            start = time.monotonic()
+            deadline = start + budget
+            poll_idx = 0
+
+            while True:
+                pid_titled: list[int] = []
+                pid_any: list[int] = []
+                new_cls: list[int] = []
+                reused_cls: list[int] = []
+
+                def _cb(hwnd: int, _lparam: int) -> bool:
+                    try:
+                        if not hwnd or not user32.IsWindowVisible(hwnd):
+                            return True
+                        if valid_pid is not None:
+                            win_pid = wintypes.DWORD(0)
+                            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+                            if win_pid.value == valid_pid:
+                                if user32.GetWindowTextLengthW(hwnd) > 0:
+                                    pid_titled.append(int(hwnd))
+                                else:
+                                    pid_any.append(int(hwnd))
+                        if classes_lower:
+                            n = user32.GetClassNameW(hwnd, cls_buf, 256)
+                            if n > 0 and cls_buf.value.lower() in classes_lower:
+                                ihwnd = int(hwnd)
+                                if ihwnd not in before_set:
+                                    new_cls.append(ihwnd)
+                                elif hint_clean:
+                                    tn = user32.GetWindowTextW(hwnd, title_buf, 512)
+                                    if tn > 0 and _title_matches_hint(title_buf.value, hint_clean):
+                                        reused_cls.append(ihwnd)
+                    except Exception:
+                        pass
+                    return True
+
+                cb = enum_proc_t(_cb)
+                user32.EnumWindows(cb, 0)
+
+                target_hwnd: int | None = None
+                if pid_titled:
+                    target_hwnd = pid_titled[0]
+                elif new_cls:
+                    target_hwnd = new_cls[0]
+                elif poll_idx >= 2 and reused_cls:
+                    target_hwnd = reused_cls[0]
+                elif poll_idx >= 4 and pid_any:
+                    target_hwnd = pid_any[0]
+
+                if target_hwnd is not None:
+                    _bring_hwnd_to_foreground(target_hwnd)
+                    return
+
+                now = time.monotonic()
+                if now >= deadline:
+                    if reused_cls:
+                        _bring_hwnd_to_foreground(reused_cls[0])
+                    elif pid_any:
+                        _bring_hwnd_to_foreground(pid_any[0])
+                    return
+
+                poll_idx += 1
+                time.sleep(min(_FOREGROUND_POLL_INTERVAL_SEC, max(0.0, deadline - now)))
+        except Exception:
+            return
+
+    try:
+        thread = threading.Thread(
+            target=_worker,
+            name="agy-fg-nudge",
+            daemon=True,
+        )
+        thread.start()
+    except Exception:
+        return
+
+
 def _launch_windows_executable(
     win_path: str,
     parent_dir: str,
@@ -284,45 +661,110 @@ def _launch_windows_executable(
 ) -> tuple[bool, str]:
     """Launch a local Windows executable or associated file visibly with explicit working directory.
 
-    Primary: Win32 ``ShellExecuteW(None, verb, win_path, None, parent_dir, SW_SHOWNORMAL)``
-    so portable ``.exe`` apps find adjacent DLLs/configs and NEVER inherit ``SW_HIDE`` or
-    ``CREATE_NO_WINDOW`` from the headless MCP server host.
-    Fallback for ``.exe`` on non-access errors: detached ``subprocess.Popen`` with explicit
-    ``cwd=parent_dir`` and ``STARTF_USESHOWWINDOW`` / ``SW_SHOWNORMAL``.
+    Primary: Win32 ``ShellExecuteExW`` with ``SEE_MASK_NOCLOSEPROCESS`` and
+    ``SW_SHOWNORMAL`` so portable ``.exe`` apps find adjacent DLLs/configs, UAC
+    elevation prompts work normally, and we obtain ``hProcess`` -> PID to nudge
+    the newly created window above the background MCP host.
+    Fallbacks: ``ShellExecuteW``, then detached ``subprocess.Popen`` for ``.exe``
+    on non-access errors with explicit ``cwd=parent_dir`` and foreground nudge.
     """
     if os.name != "nt":
         return False, "Запуск через ShellExecuteW доступен только в среде Windows."
 
+    _allow_set_foreground_window()
     work_dir = parent_dir or None
     rc = 0
     shell_exc: Exception | None = None
-    try:
-        shell32 = ctypes.WinDLL("shell32")
-        shell_exec = shell32.ShellExecuteW
-        shell_exec.argtypes = [
-            wintypes.HWND,
-            wintypes.LPCWSTR,
-            wintypes.LPCWSTR,
-            wintypes.LPCWSTR,
-            wintypes.LPCWSTR,
-            ctypes.c_int,
-        ]
-        shell_exec.restype = ctypes.c_void_p
-        raw_res = shell_exec(
-            None,
-            verb,
-            win_path,
-            None,
-            work_dir,
-            _SW_SHOWNORMAL,
-        )
-        rc = int(raw_res or 0)
-    except (OSError, AttributeError, TypeError, ValueError) as exc:
-        shell_exc = exc
-        rc = 0
+    skip_shell_exec_w = False
 
-    if rc > 32:
-        return True, ""
+    # Primary: ShellExecuteExW (SEE_MASK_NOCLOSEPROCESS, keeping normal UAC/UI)
+    try:
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell_exec_ex = shell32.ShellExecuteExW
+        shell_exec_ex.argtypes = [ctypes.POINTER(SHELLEXECUTEINFOW)]
+        shell_exec_ex.restype = wintypes.BOOL
+
+        sei = SHELLEXECUTEINFOW()
+        sei.cbSize = ctypes.sizeof(SHELLEXECUTEINFOW)
+        sei.fMask = _SEE_MASK_NOCLOSEPROCESS
+        sei.hwnd = None
+        sei.lpVerb = verb
+        sei.lpFile = win_path
+        sei.lpParameters = None
+        sei.lpDirectory = work_dir
+        sei.nShow = _SW_SHOWNORMAL
+
+        ctypes.set_last_error(0)
+        res_ex = shell_exec_ex(ctypes.byref(sei))
+        if isinstance(res_ex, (int, bool)):
+            if bool(res_ex):
+                h_proc = sei.hProcess
+                if h_proc:
+                    kernel32 = None
+                    try:
+                        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                        kernel32.GetProcessId.argtypes = [wintypes.HANDLE]
+                        kernel32.GetProcessId.restype = wintypes.DWORD
+                        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+                        kernel32.CloseHandle.restype = wintypes.BOOL
+                        pid_raw = kernel32.GetProcessId(h_proc)
+                        if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) and pid_raw > 0:
+                            _nudge_process_foreground_async(pid_raw)
+                    except Exception:
+                        pass
+                    finally:
+                        try:
+                            if kernel32 is None:
+                                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                                kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+                                kernel32.CloseHandle.restype = wintypes.BOOL
+                            kernel32.CloseHandle(h_proc)
+                        except Exception:
+                            pass
+                return True, ""
+
+            hinst = int(sei.hInstApp or 0)
+            win_err = ctypes.get_last_error()
+            if hinst == _SE_ERR_ACCESSDENIED or win_err in (
+                _ERROR_ACCESS_DENIED,
+                _ERROR_CANCELLED,
+            ):
+                return False, _decode_shellexecute_error(_SE_ERR_ACCESSDENIED)
+            if 0 < hinst <= 32:
+                rc = hinst
+                skip_shell_exec_w = True
+    except (OSError, AttributeError, TypeError, ValueError):
+        pass
+
+    # Fallback 1: ShellExecuteW (also preserves compatibility with ShellExecuteW mocks)
+    if not skip_shell_exec_w:
+        try:
+            shell32 = ctypes.WinDLL("shell32")
+            shell_exec = shell32.ShellExecuteW
+            shell_exec.argtypes = [
+                wintypes.HWND,
+                wintypes.LPCWSTR,
+                wintypes.LPCWSTR,
+                wintypes.LPCWSTR,
+                wintypes.LPCWSTR,
+                ctypes.c_int,
+            ]
+            shell_exec.restype = ctypes.c_void_p
+            raw_res = shell_exec(
+                None,
+                verb,
+                win_path,
+                None,
+                work_dir,
+                _SW_SHOWNORMAL,
+            )
+            rc = int(raw_res or 0)
+        except (OSError, AttributeError, TypeError, ValueError) as exc:
+            shell_exc = exc
+            rc = 0
+
+        if rc > 32:
+            return True, ""
 
     err_msg = (
         f"Ошибка ShellExecuteW: {shell_exc}"
@@ -333,7 +775,7 @@ def _launch_windows_executable(
     ext = Path(win_path).suffix.lower()
     if ext == ".exe" and rc != _SE_ERR_ACCESSDENIED:
         try:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 [win_path],
                 cwd=work_dir,
                 stdin=subprocess.DEVNULL,
@@ -343,6 +785,7 @@ def _launch_windows_executable(
                 startupinfo=_shownormal_startupinfo(),
                 creationflags=_detached_creationflags(),
             )
+            _nudge_process_foreground_async(getattr(proc, "pid", None))
             return True, ""
         except OSError as popen_exc:
             return False, f"{err_msg} (резервный запуск не удался: {popen_exc})"
@@ -363,6 +806,95 @@ def _find_windows_exe(name: str) -> str:
         if _safe_is_file(candidate):
             return str(candidate)
     return name
+
+
+def _reveal_via_shell_api(win_path: str) -> bool:
+    """Highlight an item in Windows Explorer natively via SHOpenFolderAndSelectItems.
+
+    Uses STA COM (CoInitializeEx -> ILCreateFromPathW -> SHOpenFolderAndSelectItems
+    -> ILFree -> CoUninitialize) so spaces, Cyrillic, commas, and long paths are
+    handled natively without command-line escaping and existing Explorer windows
+    are cleanly reused. Returns False on any COM/API failure so callers fall back
+    to ``explorer.exe /select,``.
+    """
+    if os.name != "nt" or not win_path:
+        return False
+    ole32 = None
+    co_initialized = False
+    try:
+        ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        ole32.CoInitializeEx.restype = ctypes.c_long
+        ole32.CoUninitialize.argtypes = []
+        ole32.CoUninitialize.restype = None
+
+        shell32.ILCreateFromPathW.argtypes = [wintypes.LPCWSTR]
+        shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+        shell32.SHOpenFolderAndSelectItems.argtypes = [
+            ctypes.c_void_p,
+            wintypes.UINT,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+        shell32.ILFree.argtypes = [ctypes.c_void_p]
+        shell32.ILFree.restype = None
+
+        hr_co = ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
+        if not isinstance(hr_co, int) or hr_co not in (_S_OK, _S_FALSE):
+            return False
+        co_initialized = True
+
+        pidl = shell32.ILCreateFromPathW(win_path)
+        if not pidl:
+            return False
+        try:
+            hr_open = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+            return isinstance(hr_open, int) and hr_open >= 0
+        finally:
+            try:
+                shell32.ILFree(pidl)
+            except Exception:
+                pass
+    except Exception:
+        return False
+    finally:
+        if co_initialized and ole32 is not None:
+            try:
+                ole32.CoUninitialize()
+            except Exception:
+                pass
+
+
+def _open_folder_via_shell_api(win_folder: str) -> bool:
+    """Open a local folder in Windows Explorer via ShellExecuteW('explore', ...)."""
+    if os.name != "nt" or not win_folder:
+        return False
+    try:
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell_exec = shell32.ShellExecuteW
+        shell_exec.argtypes = [
+            wintypes.HWND,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+        ]
+        shell_exec.restype = ctypes.c_void_p
+        raw_res = shell_exec(
+            None,
+            "explore",
+            win_folder,
+            None,
+            win_folder,
+            _SW_SHOWNORMAL,
+        )
+        return isinstance(raw_res, int) and raw_res > 32
+    except Exception:
+        return False
 
 
 def reveal_in_explorer(path: str) -> dict[str, Any]:
@@ -410,38 +942,59 @@ def reveal_in_explorer(path: str) -> dict[str, Any]:
             "message": "Недопустимый символ кавычки в пути.",
         }
 
-    explorer = _find_windows_exe("explorer.exe")
-    try:
-        # Drive roots cannot be selected inside a parent; open them directly.
-        if resolved.parent == resolved:
-            subprocess.Popen(
-                [explorer, win_path],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True,
-                startupinfo=_shownormal_startupinfo(),
-                creationflags=_detached_creationflags(),
-            )
-        else:
-            # Pass "/select," and win_path as separate argv elements (shell=False)
-            # so Python's list2cmdline never misquotes paths containing spaces/Cyrillic.
-            subprocess.Popen(
-                [explorer, "/select,", win_path],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True,
-                startupinfo=_shownormal_startupinfo(),
-                creationflags=_detached_creationflags(),
-            )
-    except OSError as exc:
-        return {
-            "ok": False,
-            "action": "reveal",
-            "path": win_path,
-            "message": f"Не удалось открыть Проводник: {exc}",
-        }
+    _allow_set_foreground_window()
+    before_hwnds = _snapshot_top_hwnds("CabinetWClass")
+    is_drive_root = resolved.parent == resolved
+    title_hint = (
+        (resolved.name or win_path)
+        if is_drive_root
+        else (resolved.parent.name or str(resolved.parent))
+    )
+
+    # Primary (non-drive-root): native COM SHOpenFolderAndSelectItems
+    revealed = False
+    if not is_drive_root:
+        revealed = _reveal_via_shell_api(win_path)
+
+    # Safe fallback: explorer.exe (or drive root direct open)
+    if not revealed:
+        explorer = _find_windows_exe("explorer.exe")
+        try:
+            if is_drive_root:
+                subprocess.Popen(
+                    [explorer, win_path],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    startupinfo=_shownormal_startupinfo(),
+                    creationflags=_detached_creationflags(),
+                )
+            else:
+                # Pass "/select," and win_path as separate argv elements (shell=False)
+                # so Python's list2cmdline never misquotes paths containing spaces/Cyrillic.
+                subprocess.Popen(
+                    [explorer, "/select,", win_path],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    startupinfo=_shownormal_startupinfo(),
+                    creationflags=_detached_creationflags(),
+                )
+        except OSError as exc:
+            return {
+                "ok": False,
+                "action": "reveal",
+                "path": win_path,
+                "message": f"Не удалось открыть Проводник: {exc}",
+            }
+
+    _nudge_process_foreground_async(
+        class_names=("CabinetWClass",),
+        before_hwnds=before_hwnds,
+        title_hint=title_hint,
+    )
 
     label = resolved.name or win_path
     return {
@@ -490,24 +1043,36 @@ def open_folder(path: str) -> dict[str, Any]:
     resolved = _safe_resolve(target)
     folder = resolved if _safe_is_dir(resolved) else resolved.parent
     win_folder = os.path.normpath(str(folder))
-    explorer = _find_windows_exe("explorer.exe")
-    try:
-        subprocess.Popen(
-            [explorer, win_folder],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-            startupinfo=_shownormal_startupinfo(),
-            creationflags=_detached_creationflags(),
-        )
-    except OSError as exc:
-        return {
-            "ok": False,
-            "action": "open_folder",
-            "path": win_folder,
-            "message": f"Не удалось открыть папку: {exc}",
-        }
+
+    _allow_set_foreground_window()
+    before_hwnds = _snapshot_top_hwnds("CabinetWClass")
+    title_hint = folder.name or win_folder
+
+    if not _open_folder_via_shell_api(win_folder):
+        explorer = _find_windows_exe("explorer.exe")
+        try:
+            subprocess.Popen(
+                [explorer, win_folder],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                startupinfo=_shownormal_startupinfo(),
+                creationflags=_detached_creationflags(),
+            )
+        except OSError as exc:
+            return {
+                "ok": False,
+                "action": "open_folder",
+                "path": win_folder,
+                "message": f"Не удалось открыть папку: {exc}",
+            }
+
+    _nudge_process_foreground_async(
+        class_names=("CabinetWClass",),
+        before_hwnds=before_hwnds,
+        title_hint=title_hint,
+    )
 
     return {
         "ok": True,
@@ -598,6 +1163,7 @@ def open_file_default(
         is_binary_exec = (not is_dir) and (ext in _get_binary_exec_exts())
         if not is_access_denied and not is_binary_exec and hasattr(os, "startfile"):
             try:
+                _allow_set_foreground_window()
                 os.startfile(win_path)  # type: ignore[attr-defined]
                 ok = True
                 err_msg = ""
@@ -674,8 +1240,10 @@ def edit_in_editor(path: str) -> dict[str, Any]:
     resolved = _safe_resolve(target)
     win_path = os.path.normpath(str(resolved))
     notepad = _find_windows_exe("notepad.exe")
+    _allow_set_foreground_window()
+    before_notepad = _snapshot_top_hwnds("Notepad")
     try:
-        subprocess.Popen(
+        proc = subprocess.Popen(
             [notepad, win_path],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -691,6 +1259,17 @@ def edit_in_editor(path: str) -> dict[str, Any]:
             "path": win_path,
             "message": f"Не удалось открыть Блокнот: {exc}",
         }
+
+    raw_pid = getattr(proc, "pid", None)
+    if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0:
+        _nudge_process_foreground_async(
+            raw_pid,
+            class_names=("Notepad",),
+            before_hwnds=before_notepad,
+            title_hint=resolved.name,
+        )
+    else:
+        _nudge_process_foreground_async(raw_pid)
 
     return {
         "ok": True,
@@ -815,10 +1394,14 @@ def run_script_confirmed(
         cmd_exe = os.environ.get("ComSpec") or _find_windows_exe("cmd.exe")
         popen_cmd = f'"{cmd_exe}" /s /k ""{sys.executable}" "{win_path}""'
 
+    _allow_set_foreground_window()
+    before_console = _snapshot_top_hwnds("ConsoleWindowClass") | _snapshot_top_hwnds(
+        "CASCADIA_HOSTING_WINDOW_CLASS"
+    )
     try:
         # Leave stdin/stdout/stderr unbound with close_fds=True + CREATE_NEW_CONSOLE
         # so the new console gets its own CONIN$/CONOUT$ without inheriting MCP pipes.
-        subprocess.Popen(
+        proc = subprocess.Popen(
             popen_cmd,
             cwd=parent_dir,
             close_fds=True,
@@ -832,6 +1415,16 @@ def run_script_confirmed(
             "path": win_path,
             "message": f"Не удалось запустить скрипт: {exc}",
         }
+
+    raw_pid = getattr(proc, "pid", None)
+    if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0:
+        _nudge_process_foreground_async(
+            raw_pid,
+            class_names=("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"),
+            before_hwnds=before_console,
+        )
+    else:
+        _nudge_process_foreground_async(raw_pid)
 
     return {
         "ok": True,

@@ -2,7 +2,9 @@
 """Stdlib-only MCP JSON-RPC 2.0 stdio server for Antigravity Harness Kit v2.1.
 
 Implements the MCP Apps (SEP-1865) and Antigravity UI entrypoints specification:
-- Resource: ``ui://agy-harness/app.html`` (``text/html;profile=mcp-app``)
+- Resources:
+  * ``ui://agy-harness/app.html`` (``text/html;profile=mcp-app``, Studio UI)
+  * ``ui://agy-harness/card.html`` (``text/html;profile=mcp-app``, lightweight File Card UI)
 - Model + App tools:
   * ``open_harness_studio`` (``surfaceMode="studio"``, ``aux_pane`` + ``global`` entrypoints)
   * ``present_files`` (``embed`` single-file card / ``inline`` / ``compact`` / ``deck``,
@@ -26,6 +28,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import traceback
 from typing import Any, BinaryIO
@@ -46,6 +49,7 @@ SERVER_VERSION = "2.1.0"
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 
 APP_RESOURCE_URI = "ui://agy-harness/app.html"
+CARD_RESOURCE_URI = "ui://agy-harness/card.html"
 APP_RESOURCE_MIME = "text/html;profile=mcp-app"
 APP_HTML_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB MCP Apps host limit
 MAX_CONTENT_LENGTH_BYTES = 16 * 1024 * 1024  # Guard against malformed huge headers
@@ -98,6 +102,37 @@ _FALLBACK_HTML = """<!doctype html>
     <h1>Antigravity Harness Kit v2.1</h1>
     <p>Собранный файл интерфейса <code>ui/dist/harness_app.html</code> пока не найден. Запустите <code>node ui/build.mjs</code> или задайте <code>AGY_HARNESS_APP_HTML</code>.</p>
   </div>
+</body>
+</html>
+"""
+
+_FALLBACK_CARD_HTML = """<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>File Deck Card</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 8px;
+      font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+      background: var(--color-background-primary, #141418);
+      color: var(--color-text-primary, #f2f2f5);
+    }
+    .box {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--color-border-primary, rgba(127, 127, 127, 0.22));
+      background: var(--color-background-secondary, #1c1c24);
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--color-text-secondary, #a1a1aa);
+    }
+  </style>
+</head>
+<body>
+  <div class="box">Собранный файл карточки <code>ui/dist/harness_card.html</code> пока не найден. Запустите <code>node ui/build.mjs</code> или задайте <code>AGY_HARNESS_CARD_HTML</code>.</div>
 </body>
 </html>
 """
@@ -172,6 +207,49 @@ def _get_binary_exec_exts() -> frozenset[str]:
     return _FALLBACK_BINARY_EXEC_EXTS
 
 
+def _is_remote_unc_path(path_str: str) -> bool:
+    """Return True for remote UNC or device namespace paths (preventing SMB/NTLM I/O)."""
+    if not path_str:
+        return False
+    cleaned = path_str.replace("/", "\\")
+    if not cleaned.startswith("\\\\"):
+        return False
+    # Allow ONLY local extended-length drive paths: \\?\X:\...
+    if cleaned.startswith("\\\\?\\") and len(cleaned) >= 7:
+        if (
+            cleaned[4].isascii()
+            and cleaned[4].isalpha()
+            and cleaned[5] == ":"
+            and cleaned[6] == "\\"
+        ):
+            return False
+    return True
+
+
+def _annotate_item_exists(item: dict[str, Any]) -> dict[str, Any]:
+    """Safely annotate a File Deck item with live local `exists` status without touching UNC paths."""
+    raw_path = item.get("path")
+    if not isinstance(raw_path, str):
+        item["exists"] = False
+        return item
+    path_str = raw_path.strip()
+    if (
+        not path_str
+        or "\x00" in path_str
+        or "\r" in path_str
+        or "\n" in path_str
+        or path_str.lower().startswith("file://")
+        or _is_remote_unc_path(path_str)
+    ):
+        item["exists"] = False
+        return item
+    try:
+        item["exists"] = bool(os.path.exists(path_str))
+    except (OSError, ValueError, TypeError):
+        item["exists"] = False
+    return item
+
+
 def _ensure_item_v21_fields(item: dict[str, Any]) -> dict[str, Any]:
     """Ensure v2.1 file classification fields exist defensively (even for older cores/stores)."""
     if "is_binary_executable" not in item or not isinstance(item.get("is_binary_executable"), bool):
@@ -183,8 +261,20 @@ def _ensure_item_v21_fields(item: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
-def _ensure_files_v21(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [_ensure_item_v21_fields(dict(it)) for it in files if isinstance(it, dict)]
+def _ensure_files_v21(
+    files: list[dict[str, Any]],
+    *,
+    check_exists: bool = True,
+) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for it in files:
+        if not isinstance(it, dict):
+            continue
+        item = _ensure_item_v21_fields(dict(it))
+        if check_exists:
+            _annotate_item_exists(item)
+        result.append(item)
+    return result
 
 
 def _build_tool_definitions() -> list[dict[str, Any]]:
@@ -305,7 +395,7 @@ def _build_tool_definitions() -> list[dict[str, Any]]:
             },
             "_meta": {
                 "ui": {
-                    "resourceUri": APP_RESOURCE_URI,
+                    "resourceUri": CARD_RESOURCE_URI,
                     "visibility": ["model", "app"],
                 }
             },
@@ -529,7 +619,22 @@ def _build_resource_definitions() -> list[dict[str, Any]]:
                     "prefersBorder": False,
                 }
             },
-        }
+        },
+        {
+            "uri": CARD_RESOURCE_URI,
+            "name": "Antigravity Harness File Card",
+            "title": "File Deck Card",
+            "description": (
+                "Лёгкая встроенная карточка файлов Antigravity Harness Kit v2.1 для Windows "
+                "(режимы embed, inline, compact и deck) без накладных расходов Studio."
+            ),
+            "mimeType": APP_RESOURCE_MIME,
+            "_meta": {
+                "ui": {
+                    "prefersBorder": False,
+                }
+            },
+        },
     ]
 
 
@@ -552,6 +657,7 @@ class HarnessMcpServer:
         self.plugins_dir = plugins_dir
         self._tools = _build_tool_definitions()
         self._resources = _build_resource_definitions()
+        self._html_cache: dict[str, tuple[str, int, int, str]] = {}
         self._initialized = False
 
     def _resolve_plugins_dir(self) -> Path | None:
@@ -567,6 +673,12 @@ class HarnessMcpServer:
         if env_html:
             return Path(env_html)
         return self.plugin_root / "ui" / "dist" / "harness_app.html"
+
+    def _resolve_card_html_path(self) -> Path:
+        env_html = os.environ.get("AGY_HARNESS_CARD_HTML", "").strip()
+        if env_html:
+            return Path(env_html)
+        return self.plugin_root / "ui" / "dist" / "harness_card.html"
 
     def _import_updater(self) -> Any | None:
         """Lazy-import scripts/updater.py without failing if unavailable."""
@@ -621,23 +733,75 @@ class HarnessMcpServer:
             kwargs["data_dir"] = self.data_dir
         return fn(**kwargs)
 
-    def _read_app_html(self) -> str:
-        html_path = self._resolve_app_html_path()
-        try:
-            if html_path.is_file():
-                raw = html_path.read_bytes()
-                if len(raw) > APP_HTML_MAX_BYTES:
-                    raise ValueError(
-                        f"UI HTML exceeds 10 MiB MCP App limit ({len(raw)} bytes): {html_path}"
-                    )
-                text = raw.decode("utf-8-sig", errors="replace")
-                if text.strip():
-                    return text
-        except OSError as exc:
-            _log_stderr(f"Failed reading UI bundle at {html_path}: {exc}; serving fallback HTML.")
-            return _FALLBACK_HTML
+    def _read_cached_html(
+        self,
+        cache_key: str,
+        html_path: Path,
+        fallback_html: str,
+        secondary_path: Path | None = None,
+    ) -> str:
+        """Read a UI HTML bundle with mtime+size validated in-memory caching and fallback."""
+        candidates: list[Path] = [html_path]
+        if secondary_path is not None and secondary_path != html_path:
+            candidates.append(secondary_path)
+
+        for target in candidates:
+            try:
+                st = target.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+
+            target_key = str(target)
+            cached = self._html_cache.get(cache_key)
+            if (
+                cached is not None
+                and cached[0] == target_key
+                and cached[1] == st.st_mtime_ns
+                and cached[2] == st.st_size
+            ):
+                return cached[3]
+
+            if st.st_size > APP_HTML_MAX_BYTES:
+                raise ValueError(
+                    f"UI HTML exceeds 10 MiB MCP App limit ({st.st_size} bytes): {target}"
+                )
+
+            try:
+                raw = target.read_bytes()
+            except OSError as exc:
+                _log_stderr(f"Failed reading UI bundle at {target}: {exc}; trying fallback.")
+                continue
+
+            if len(raw) > APP_HTML_MAX_BYTES:
+                raise ValueError(
+                    f"UI HTML exceeds 10 MiB MCP App limit ({len(raw)} bytes): {target}"
+                )
+
+            text = raw.decode("utf-8-sig", errors="replace")
+            if text.strip():
+                self._html_cache[cache_key] = (target_key, st.st_mtime_ns, st.st_size, text)
+                return text
+
+        self._html_cache.pop(cache_key, None)
         _log_stderr(f"UI bundle not found at {html_path}; serving built-in fallback HTML.")
-        return _FALLBACK_HTML
+        return fallback_html
+
+    def _read_app_html(self) -> str:
+        return self._read_cached_html(
+            APP_RESOURCE_URI,
+            self._resolve_app_html_path(),
+            _FALLBACK_HTML,
+        )
+
+    def _read_card_html(self) -> str:
+        return self._read_cached_html(
+            CARD_RESOURCE_URI,
+            self._resolve_card_html_path(),
+            _FALLBACK_CARD_HTML,
+            secondary_path=self._resolve_app_html_path(),
+        )
 
     def _tool_result(
         self,
@@ -792,9 +956,39 @@ class HarnessMcpServer:
             if added > 0:
                 harness_core.increment_metric("files_tracked", added, data_dir=self.data_dir)
 
+        raw_layout = args.get("layout")
+        if isinstance(raw_layout, str) and raw_layout.strip().lower() in VALID_LAYOUTS:
+            layout = raw_layout.strip().lower()
+        elif len(ordered_entries) == 1:
+            layout = "embed"
+        elif len(ordered_entries) <= 4:
+            layout = "inline"
+        else:
+            layout = "compact"
+
+        if layout == "embed":
+            surface_mode = "embed"
+        elif layout == "deck":
+            surface_mode = "studio"
+        else:
+            surface_mode = "inline"
+
+        is_deck = layout == "deck"
         settings = harness_core.load_settings(data_dir=self.data_dir)
-        metrics = harness_core.load_metrics(data_dir=self.data_dir)
-        files = _ensure_files_v21(harness_core.load_recent_files(data_dir=self.data_dir))
+
+        if is_deck:
+            files = _ensure_files_v21(
+                harness_core.load_recent_files(data_dir=self.data_dir),
+                check_exists=True,
+            )
+        elif ordered_entries:
+            # Lookup only (no disk stat on full history, and full list is omitted from slim payload).
+            files = _ensure_files_v21(
+                harness_core.load_recent_files(data_dir=self.data_dir),
+                check_exists=False,
+            )
+        else:
+            files = []
 
         files_by_key: dict[str, dict[str, Any]] = {}
         for item in files:
@@ -817,30 +1011,16 @@ class HarnessMcpServer:
             base_item.setdefault("source", "present_files")
             base_item.setdefault("pinned", False)
             _ensure_item_v21_fields(base_item)
+            if (not is_deck) or (stored is None):
+                _annotate_item_exists(base_item)
             focused_items.append(base_item)
-            # Keep `files` view synchronized even if running against a v1 core without metadata persistence.
-            if stored is not None:
+            # Keep `files` view synchronized in deck mode even against a v1 core without metadata persistence.
+            if is_deck and stored is not None:
                 stored["title"] = base_item["title"]
                 stored["role"] = base_item["role"]
                 stored["group"] = base_item["group"]
                 stored["is_binary_executable"] = base_item["is_binary_executable"]
-
-        raw_layout = args.get("layout")
-        if isinstance(raw_layout, str) and raw_layout.strip().lower() in VALID_LAYOUTS:
-            layout = raw_layout.strip().lower()
-        elif len(focused_items) == 1:
-            layout = "embed"
-        elif len(focused_items) <= 4:
-            layout = "inline"
-        else:
-            layout = "compact"
-
-        if layout == "embed":
-            surface_mode = "embed"
-        elif layout == "deck":
-            surface_mode = "studio"
-        else:
-            surface_mode = "inline"
+                stored["exists"] = base_item["exists"]
 
         raw_title = args.get("title")
         title = (
@@ -849,18 +1029,32 @@ class HarnessMcpServer:
             else "Файлы ответа"
         )
 
-        structured: dict[str, Any] = {
-            "version": SERVER_VERSION,
-            "activeTab": "files",
-            "surfaceMode": surface_mode,
-            "layout": layout,
-            "title": title,
-            "settings": settings,
-            "metrics": metrics,
-            "files": files,
-            "focusedItems": focused_items,
-            "focusedPaths": focused_paths,
-        }
+        if is_deck:
+            structured: dict[str, Any] = {
+                "version": SERVER_VERSION,
+                "activeTab": "files",
+                "surfaceMode": surface_mode,
+                "layout": layout,
+                "title": title,
+                "settings": settings,
+                "files": files,
+                "focusedItems": focused_items,
+                "focusedPaths": focused_paths,
+            }
+        else:
+            structured = {
+                "version": SERVER_VERSION,
+                "activeTab": "files",
+                "surfaceMode": surface_mode,
+                "layout": layout,
+                "title": title,
+                "settings": {
+                    "safe_script_confirm": bool(settings.get("safe_script_confirm", True)),
+                    "compact_file_rows": bool(settings.get("compact_file_rows", True)),
+                },
+                "focusedItems": focused_items,
+                "focusedPaths": focused_paths,
+            }
 
         if focused_items:
             summary = (
@@ -1192,13 +1386,13 @@ class HarnessMcpServer:
     def _handle_app_add_file(self, args: dict[str, Any]) -> dict[str, Any]:
         raw_path = args.get("path")
         if not isinstance(raw_path, str) or not raw_path.strip():
-            files = harness_core.load_recent_files(data_dir=self.data_dir)
+            files = _ensure_files_v21(harness_core.load_recent_files(data_dir=self.data_dir))
             msg = "Укажите непустой локальный путь или file:/// URI."
             return self._tool_result(msg, {"ok": False, "message": msg, "files": files})
 
         norm = harness_core.normalize_windows_path(raw_path)
         if not norm:
-            files = harness_core.load_recent_files(data_dir=self.data_dir)
+            files = _ensure_files_v21(harness_core.load_recent_files(data_dir=self.data_dir))
             msg = f"Не удалось распознать локальный путь Windows: {raw_path}"
             return self._tool_result(msg, {"ok": False, "message": msg, "files": files})
 
@@ -1341,7 +1535,11 @@ class HarnessMcpServer:
 
             if method == "resources/read":
                 uri = params.get("uri")
-                if uri != APP_RESOURCE_URI:
+                if uri == APP_RESOURCE_URI:
+                    html_text = self._read_app_html()
+                elif uri == CARD_RESOURCE_URI:
+                    html_text = self._read_card_html()
+                else:
                     return {
                         "jsonrpc": "2.0",
                         "id": msg_id,
@@ -1350,14 +1548,13 @@ class HarnessMcpServer:
                             "message": f"Resource not found: {uri}",
                         },
                     }
-                html_text = self._read_app_html()
                 return {
                     "jsonrpc": "2.0",
                     "id": msg_id,
                     "result": {
                         "contents": [
                             {
-                                "uri": APP_RESOURCE_URI,
+                                "uri": uri,
                                 "mimeType": APP_RESOURCE_MIME,
                                 "text": html_text,
                                 "_meta": {

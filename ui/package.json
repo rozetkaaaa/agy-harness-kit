@@ -5,7 +5,10 @@
   "type": "module",
   "description": "Single-file MCP App UI for Antigravity Harness Kit",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "build:app": "node build.mjs --only=app",
+    "build:card": "node build.mjs --only=card",
+    "build:analyze": "node build.mjs --analyze"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4",

@@ -14,6 +14,7 @@
     <!-- EMBED SURFACE: Frameless Single-File Attachment Card (zero studio header bar) -->
     <section class="embed-surface embed-only" id="embedSurface" aria-label="Карточка файла">
       <div class="embed-slot" id="embedFileSlot"></div>
+      <div class="card-status-slot hidden" id="cardStatusBarSlot" data-status-slot="embed"></div>
     </section>
 
     <!-- INLINE SURFACE: Compact Multi-File Contextual Card (present_files 2+ items) -->
@@ -34,6 +35,7 @@
       <div class="inline-scroll">
         <div class="file-rows-box" id="inlineFileList"></div>
       </div>
+      <div class="card-status-slot hidden" id="inlineStatusBarSlot" data-status-slot="inline"></div>
     </section>
 
     <!-- STUDIO SURFACE: Minimal Header, Update Banner & 3-Tab Navigation -->
@@ -404,8 +406,8 @@
     </div>
   </div>
 
-  <!-- Subtle Toast Region -->
-  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+  <!-- Subtle Toast Region (Studio surface only; embed/inline use in-flow .card-status-bar) -->
+  <div class="toast-region" id="toastRegion" data-surface-scope="studio" aria-live="polite"></div>
 
   <!-- INLINE_APP_SCRIPT -->
 </body>

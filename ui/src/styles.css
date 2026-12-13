@@ -52,7 +52,7 @@ html, body {
   width: 100%;
   max-width: 720px;
   margin: 0 auto;
-  padding: 14px var(--sp-4) var(--sp-5);
+  padding: 14px var(--sp-4) 44px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -117,7 +117,8 @@ html, body {
 }
 
 .embed-surface .file-item-wrap.has-confirm .file-row,
-.embed-surface .file-item-wrap:has(.inline-confirm-bar) .file-row {
+.embed-surface .file-item-wrap:has(.inline-confirm-bar) .file-row,
+.embed-surface:has(.card-status-bar:not(.hidden)) .file-row {
   border-radius: 12px 12px 0 0;
 }
 
@@ -135,6 +136,10 @@ html, body {
 
 .embed-surface .inline-confirm-bar {
   border-radius: 0 0 12px 12px;
+}
+
+.embed-surface:has(.card-status-bar:not(.hidden)) .inline-confirm-bar {
+  border-radius: 0;
 }
 
 /* === INLINE SURFACE: COMPACT MULTI-FILE CONTEXTUAL CARD (2+ items) === */
@@ -200,8 +205,15 @@ html, body {
 .inline-scroll {
   max-height: 540px;
   overflow-y: auto;
-  overflow-x: visible;
+  overflow-x: hidden;
   scrollbar-width: thin;
+}
+
+.app-shell[data-layout="compact"] .inline-card .file-row,
+.inline-card[data-layout="compact"] .file-row {
+  min-height: 42px;
+  padding: 5px 10px;
+  gap: 8px;
 }
 
 /* === STUDIO HEADER, UPDATE BANNER & SLEEK 3-TAB PILL BAR === */
@@ -436,7 +448,11 @@ html, body {
 .events-disclosure-btn:focus-visible,
 .advanced-summary:focus-visible,
 .switch input:focus-visible + .switch-track,
-.text-input:focus-visible {
+.text-input:focus-visible,
+.file-path-mono:focus-visible,
+.file-path-expanded:focus-visible,
+.card-status-action:focus-visible,
+.card-status-close:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--bg-0), 0 0 0 3.5px var(--accent);
 }
@@ -630,6 +646,23 @@ html, body {
   border-color: var(--success-border) !important;
   color: var(--success-text) !important;
   box-shadow: none !important;
+  justify-content: center;
+}
+
+.btn-row-primary.is-busy,
+.btn.is-busy,
+.icon-btn.is-busy,
+[aria-busy="true"].btn-row-primary,
+[aria-busy="true"].icon-btn {
+  cursor: progress;
+  pointer-events: none;
+  opacity: 0.72;
+  animation: busyPulse 1.1s var(--ease-ui) infinite;
+}
+
+@keyframes busyPulse {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 0.46; }
 }
 
 /* === QUIET 26x26 ICON BUTTONS + EDGE-SAFE ZERO-OVERFLOW CSS TOOLTIPS === */
@@ -655,7 +688,7 @@ html, body {
 }
 
 .file-row .icon-btn {
-  opacity: 0.62;
+  opacity: 0.82;
   color: var(--text-tertiary);
 }
 
@@ -1807,6 +1840,16 @@ html, body {
   border-color: var(--tile-slate-border, var(--hairline));
 }
 
+.file-row.is-missing .file-icon,
+.file-icon.is-missing {
+  opacity: 0.52;
+  filter: saturate(0.3);
+}
+
+.file-row.is-missing .file-title {
+  color: var(--text-secondary);
+}
+
 /* Hard containment prevents title crush & badge bleed at 360/420/480px */
 .file-main {
   flex: 1 1 0;
@@ -1869,6 +1912,20 @@ html, body {
   flex-shrink: 0;
 }
 
+.missing-tag {
+  font-family: var(--font-mono);
+  font-size: var(--text-micro);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--danger-text);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  padding: 0 5px;
+  border-radius: var(--r-xs);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .file-line2 {
   font-size: var(--text-sub);
   line-height: 1.3;
@@ -1890,13 +1947,23 @@ html, body {
   user-select: all;
   cursor: pointer;
   border-radius: 3px;
-  transition: color var(--dur-fast) var(--ease-ui);
+  transition: color var(--dur-fast) var(--ease-ui),
+              background-color var(--dur-fast) var(--ease-ui);
 }
 
 .file-line2 .file-path-mono:hover {
   color: var(--text-primary);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.file-line2 .file-path-mono.is-copied,
+.file-path-mono.is-copied {
+  color: var(--success-text);
+  background: var(--success-bg);
+  padding: 0 3px;
+  margin: 0 -3px;
+  text-decoration: none;
 }
 
 .file-path-expanded {
@@ -1944,9 +2011,10 @@ html, body {
 .inline-confirm-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  flex-wrap: wrap;
   min-width: 0;
-  flex: 1 1 170px;
+  flex: 1 1 160px;
   color: var(--warning-text);
   font-size: var(--text-sub);
   font-weight: 560;
@@ -1961,7 +2029,7 @@ html, body {
   border: 1px solid var(--warning-border);
   padding: 1px 6px;
   border-radius: var(--r-xs);
-  max-width: 220px;
+  max-width: min(210px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1973,6 +2041,146 @@ html, body {
   gap: 6px;
   flex-shrink: 0;
   flex-wrap: wrap;
+}
+
+/* In-Flow Card Status Bar (Strictly position: static, 0px Overlap) */
+.card-status-slot {
+  position: static;
+  display: block;
+}
+
+.card-status-slot:empty {
+  display: none;
+}
+
+.card-status-bar {
+  position: static;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  min-height: var(--status-bar-min-h, 34px);
+  padding: 6px 10px 6px 12px;
+  border-top: 1px solid var(--info-border);
+  border-radius: 0 0 12px 12px;
+  background: var(--info-bg);
+  color: var(--info-text);
+  box-shadow: inset 2px 0 0 var(--info-text);
+  font-size: var(--text-sub);
+  font-weight: 540;
+  line-height: 1.35;
+  animation: confirmSlideIn var(--dur-base) var(--ease-ui);
+}
+
+.card-status-bar[data-tone="success"] {
+  background: var(--success-bg);
+  border-top-color: var(--success-border);
+  color: var(--success-text);
+  box-shadow: inset 2px 0 0 var(--success-text);
+}
+
+.card-status-bar[data-tone="warning"],
+.card-status-bar[data-tone="warn"] {
+  background: var(--warning-bg);
+  border-top-color: var(--warning-border);
+  color: var(--warning-text);
+  box-shadow: inset 2px 0 0 var(--warning-text);
+}
+
+.card-status-bar[data-tone="danger"],
+.card-status-bar[data-tone="error"] {
+  background: var(--danger-bg);
+  border-top-color: var(--danger-border);
+  color: var(--danger-text);
+  box-shadow: inset 2px 0 0 var(--danger-text);
+}
+
+.card-status-bar[data-tone="info"] {
+  background: var(--info-bg);
+  border-top-color: var(--info-border);
+  color: var(--info-text);
+  box-shadow: inset 2px 0 0 var(--info-text);
+}
+
+.card-status-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.card-status-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.card-status-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.card-status-action {
+  appearance: none;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--bg-1);
+  color: inherit;
+  font-family: inherit;
+  font-size: var(--text-mono);
+  font-weight: 580;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease-ui),
+              border-color var(--dur-fast) var(--ease-ui);
+}
+
+.card-status-action:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: currentColor;
+}
+
+.card-status-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.card-status-close {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: currentColor;
+  opacity: 0.78;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease-ui),
+              opacity var(--dur-fast) var(--ease-ui),
+              border-color var(--dur-fast) var(--ease-ui);
+}
+
+.card-status-close:hover {
+  opacity: 1;
+  background: var(--surface-hover);
+  border-color: var(--hairline);
 }
 
 @keyframes confirmSlideIn {
@@ -2379,16 +2587,21 @@ html, body {
   flex-wrap: wrap;
 }
 
-/* Subtle Toast Region */
+/* Subtle Studio-Only Toast Region (Never Shown on Embed/Inline or Above Modal) */
 .toast-region {
   position: fixed;
-  right: 12px;
-  bottom: 12px;
-  z-index: 1100;
+  right: 14px;
+  bottom: 14px;
+  z-index: 900;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-width: min(330px, calc(100vw - 24px));
+  max-width: min(330px, calc(100vw - 28px));
+  pointer-events: none;
+}
+
+.modal-backdrop.open ~ .toast-region {
+  opacity: 0;
   pointer-events: none;
 }
 
@@ -2413,15 +2626,9 @@ html, body {
 .toast[data-tone="danger"] { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
 .toast[data-tone="info"] { background: var(--info-bg, var(--accent-subtle)); border-color: var(--info-border, var(--accent-border)); color: var(--info-text, var(--accent)); }
 
-.app-shell[data-surface="embed"] ~ .toast-region {
-  right: 6px;
-  bottom: 6px;
-  max-width: min(300px, calc(100vw - 12px));
-}
-
-.app-shell[data-surface="embed"] ~ .toast-region .toast {
-  padding: 5px 9px;
-  font-size: var(--text-mono);
+.app-shell[data-surface="embed"] ~ .toast-region,
+.app-shell[data-surface="inline"] ~ .toast-region {
+  display: none !important;
 }
 
 @keyframes toastIn {
@@ -2436,7 +2643,7 @@ html, body {
 /* === RESPONSIVE BREAKPOINTS (360px / 420px / 480px / 520px / 760px+) === */
 @media (min-width: 760px) {
   .app-shell[data-surface="studio"] {
-    padding: 18px var(--sp-5) 24px;
+    padding: 18px var(--sp-5) 48px;
   }
 }
 
@@ -2536,11 +2743,34 @@ html, body {
     padding: 0 4px;
     gap: 4px;
   }
+  .inline-confirm-bar,
+  .card-status-bar {
+    padding: 6px 9px 6px 10px;
+  }
+}
+
+@media (max-width: 379px) {
+  .embed-surface .file-row {
+    padding: 8px 8px;
+    gap: 6px;
+  }
+  .embed-surface .file-icon {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+  }
+  .file-actions {
+    gap: 2px;
+  }
+  .action-sep {
+    margin: 0 1px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
 }
