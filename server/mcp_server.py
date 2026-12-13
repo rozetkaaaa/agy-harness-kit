@@ -45,7 +45,7 @@ import harness_core  # noqa: E402
 import windows_actions  # noqa: E402
 
 SERVER_NAME = "agy-harness-kit-harness"
-SERVER_VERSION = "2.1.0"
+SERVER_VERSION = "2.2.0"
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 
 APP_RESOURCE_URI = "ui://agy-harness/app.html"

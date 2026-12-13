@@ -1,7 +1,7 @@
 {
   "name": "agy-harness-kit",
   "displayName": "Antigravity Harness Kit",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Bidirectional epistemic calibration harness with live telemetry, seamless single-source embedded Windows File Deck cards, Antigravity Clone-safe locking, and GitHub auto-updates.",
   "repository": "https://github.com/rozetkaaaa/agy-harness-kit",
   "logo": "assets/logo.svg",

@@ -164,7 +164,7 @@ def _read_installed_version(plugin_root: object) -> str:
                 return ver
     except Exception:
         pass
-    return "2.1.0"
+    return "2.2.0"
 
 
 def _read_cached_update_state(data_dir: object) -> dict[str, object]:

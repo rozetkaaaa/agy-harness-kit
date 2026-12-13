@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "version": "2.1.0",
-  "tag": "v2.1.0",
-  "released_at": "2026-12-09T01:51:34Z",
+  "version": "2.2.0",
+  "tag": "v2.2.0",
+  "released_at": "2026-12-13T18:08:54Z",
   "repo": "rozetkaaaa/agy-harness-kit",
-  "zip_filename": "agy-harness-kit-v2.1.0-portable.zip",
-  "zip_url": "https://github.com/rozetkaaaa/agy-harness-kit/releases/download/v2.1.0/agy-harness-kit-v2.1.0-portable.zip",
-  "sha256": "7c696a9ae12b914e0849ea6b9c8c57e2a60c35de30d868c411490e0197028a9a",
-  "size_bytes": 433427,
-  "changelog": "Antigravity Harness Kit v2.1.0: Bidirectional epistemic calibration harness with live telemetry, seamless single-source embedded Windows File Deck cards, Antigravity Clone-safe locking, and GitHub auto-updates."
+  "zip_filename": "agy-harness-kit-v2.2.0-portable.zip",
+  "zip_url": "https://github.com/rozetkaaaa/agy-harness-kit/releases/download/v2.2.0/agy-harness-kit-v2.2.0-portable.zip",
+  "sha256": "f2db9736b69035c9b619616dde86915f163e8d12067b6d44cf874ec9d4881e10",
+  "size_bytes": 456300,
+  "changelog": "Antigravity Harness Kit v2.2.0: Ultra-light <50 KiB split card bundle (ui://agy-harness/card.html, -94.1%), zero-CLS deterministic resize (CLS 0.000, 14.45ms init), 100% 1st-click reliability (zero focus-refresh race, pre-connect action queue, Win32 SHOpenFolderAndSelectItems + ShellExecuteExW foreground activation), overlay-free in-flow feedback (0px overlap across 360-900px dark/light), mtime HTML cache, slimmed present_files payload (-97.5%), and 46% smaller Studio bundle."
 }

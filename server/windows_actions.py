@@ -2006,13 +2006,13 @@ def _probe_dir_writable(dir_path: Path) -> bool:
 
 
 def _read_plugin_version(eff_root: Path) -> str:
-    """Read plugin version from plugin.json with safe v2.1.0 fallback."""
+    """Read plugin version from plugin.json with safe v2.2.0 fallback."""
     manifest = _read_json_safe(eff_root / "plugin.json")
     if isinstance(manifest, dict):
         ver = manifest.get("version")
         if isinstance(ver, str) and ver.strip():
             return ver.strip()
-    return "2.1.0"
+    return "2.2.0"
 
 
 def _inspect_runtime_env(

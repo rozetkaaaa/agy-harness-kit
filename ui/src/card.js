@@ -25,7 +25,7 @@ let conn = 0, closed = 0, surf = P, lay = E, prevSurf = '', safeCfg = true, comp
 let fTitle = 'Файлы ответа', focused = [], files = [], deckBusy = 0, query = '', catF = 'all';
 let confKey = '', confTrig = null, pendSize = 0, lastW = 0, lastH = 0, raf = null, ro = null, barEl = null, barTmr = null;
 const tmrs = new Set(), preQ = [], locks = new Set(), mMap = new WeakMap();
-const client = new McpCardClient({ name: 'Antigravity Harness Card', version: '2.1.0' });
+const client = new McpCardClient({ name: 'Antigravity Harness Card', version: '2.2.0' });
 
 const isA = Array.isArray, isS = (v) => typeof v === 'string', tr = (v) => isS(v) ? v.trim() : '', lc = (v) => String(v || '').toLowerCase();
 const qs = (p, s) => p?.querySelector(s), on = (n, e, f) => n?.addEventListener(e, f), sa = (n, k, v) => n.setAttribute(k, v);

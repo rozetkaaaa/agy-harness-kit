@@ -5,7 +5,7 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 const BINARY_EXEC_EXTS = new Set(['.exe', '.msi', '.com', '.scr', '.lnk']);
 
 const DEFAULT_SETTINGS = {

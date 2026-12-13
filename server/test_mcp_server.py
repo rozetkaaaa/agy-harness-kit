@@ -196,7 +196,7 @@ class TestMcpConfigPortability(unittest.TestCase):
         self.assertTrue(manifest_path.is_file(), "plugin.json must exist")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["name"], "agy-harness-kit")
-        self.assertEqual(manifest["version"], "2.1.0")
+        self.assertEqual(manifest["version"], "2.2.0")
         self.assertEqual(
             manifest["repository"], "https://github.com/rozetkaaaa/agy-harness-kit"
         )
@@ -1053,7 +1053,7 @@ class TestWindowsActionsUnit(unittest.TestCase):
             # v2.1 runtime_env diagnostics (Main/Clone mode, realpaths, writability)
             self.assertIn("runtime_env", health)
             rt = health["runtime_env"]
-            self.assertEqual(rt["version"], "2.1.0")
+            self.assertEqual(rt["version"], "2.2.0")
             self.assertIn(rt["mode"], ("main", "clone"))
             self.assertIsInstance(rt["running_as_clone"], bool)
             self.assertIsInstance(rt["plugin_root_is_junction"], bool)
@@ -1135,7 +1135,7 @@ class TestMcpServerLiveStdio(unittest.TestCase):
                 self.assertEqual(res_init["protocolVersion"], "2025-03-26")
                 self.assertEqual(res_init["capabilities"], {"tools": {}, "resources": {}})
                 self.assertEqual(res_init["serverInfo"]["name"], "agy-harness-kit-harness")
-                self.assertEqual(res_init["serverInfo"]["version"], "2.1.0")
+                self.assertEqual(res_init["serverInfo"]["version"], "2.2.0")
 
                 # 2. notifications/initialized (must produce NO response)
                 client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -1241,12 +1241,12 @@ class TestMcpServerLiveStdio(unittest.TestCase):
                 )
                 self.assertFalse(r_studio["result"]["isError"])
                 sc_studio = r_studio["result"]["structuredContent"]
-                self.assertEqual(sc_studio["version"], "2.1.0")
+                self.assertEqual(sc_studio["version"], "2.2.0")
                 self.assertEqual(sc_studio["activeTab"], "toggles")
                 self.assertEqual(sc_studio["surfaceMode"], "studio")
                 self.assertEqual(sc_studio["health"]["rules_budget_limit"], 20000)
                 self.assertIn("runtime_env", sc_studio["health"])
-                self.assertEqual(sc_studio["health"]["runtime_env"]["version"], "2.1.0")
+                self.assertEqual(sc_studio["health"]["runtime_env"]["version"], "2.2.0")
                 self.assertIsInstance(sc_studio["update_status"], dict)
                 self.assertIn("update_available", sc_studio["update_status"])
 
@@ -1515,7 +1515,7 @@ class TestMcpServerLiveStdio(unittest.TestCase):
                     18, "tools/call", {"name": "app_get_state", "arguments": {"include_health": True}}
                 )
                 sc_state = r_state["result"]["structuredContent"]
-                self.assertEqual(sc_state["version"], "2.1.0")
+                self.assertEqual(sc_state["version"], "2.2.0")
                 self.assertEqual(sc_state["settings"]["anti_sycophancy_mode"], "balanced")
                 self.assertEqual(sc_state["health"]["rules_budget_limit"], 20000)
                 self.assertIn("runtime_env", sc_state["health"])
@@ -1944,7 +1944,7 @@ class TestMcpServerUpdaterAndV21Tools(unittest.TestCase):
                 )
                 assert isinstance(r_studio, dict)
                 sc_studio = r_studio["result"]["structuredContent"]
-                self.assertEqual(sc_studio["version"], "2.1.0")
+                self.assertEqual(sc_studio["version"], "2.2.0")
                 self.assertTrue(sc_studio["update_status"]["update_available"])
                 self.assertEqual(sc_studio["update_status"]["latest_version"], "2.2.0")
                 fake_updater.check_for_update.assert_not_called()
@@ -1959,7 +1959,7 @@ class TestMcpServerUpdaterAndV21Tools(unittest.TestCase):
                 )
                 assert isinstance(r_state, dict)
                 sc_state = r_state["result"]["structuredContent"]
-                self.assertEqual(sc_state["version"], "2.1.0")
+                self.assertEqual(sc_state["version"], "2.2.0")
                 self.assertTrue(sc_state["update_status"]["update_available"])
                 self.assertIn("runtime_env", sc_state["health"])
                 fake_updater.check_for_update.assert_not_called()

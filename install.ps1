@@ -263,7 +263,7 @@ if ($null -eq $PyExe) {
 }
 
 Write-Host ""
-Write-Host "Installation complete (Antigravity Harness Kit v2.1.0)!" -ForegroundColor Green
+Write-Host "Installation complete (Antigravity Harness Kit v2.2.0)!" -ForegroundColor Green
 Write-Host "Next steps in Antigravity 2.0:"
 Write-Host "  1. Open Customizations -> Antigravity Harness Kit (or click customization://agy-harness-kit)."
 Write-Host "  2. Open Side Pane -> 'Harness & Files' or Global Sidebar -> 'Harness Kit'."

@@ -206,7 +206,7 @@ else
 fi
 
 echo ""
-echo "Installation complete (Antigravity Harness Kit v2.1.0)!"
+echo "Installation complete (Antigravity Harness Kit v2.2.0)!"
 echo "Next steps in Antigravity 2.0:"
 echo "  1. Open Customizations -> Antigravity Harness Kit (customization://agy-harness-kit)."
 echo "  2. Open Side Pane -> 'Harness & Files' or Global Sidebar -> 'Harness Kit'."
